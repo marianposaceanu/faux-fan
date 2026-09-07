@@ -1,0 +1,136 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing vX.Y.Z tag on main to package
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Test and package
+    runs-on: macos-15
+    timeout-minutes: 35
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate the tag and toolchain
+        run: |
+          bash scripts/package.sh "$TAG" --check-tag
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$TAG^{commit}")"
+          git merge-base --is-ancestor HEAD origin/main
+          test "$(uname -m)" = arm64
+          echo "DEVELOPER_DIR=$(xcode-select -p)" >> "$GITHUB_ENV"
+      - name: Run regression checks
+        run: |
+          python3 -m unittest discover -s Tests -p '*Tests.py'
+          bash scripts/check.sh
+      - name: Configure optional distribution signing
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [[ -z "$MACOS_CERTIFICATE_P12$MACOS_CERTIFICATE_PASSWORD$MACOS_SIGNING_IDENTITY$APPLE_ID$APPLE_APP_PASSWORD$APPLE_TEAM_ID" ]]; then
+            echo 'No distribution credentials: creating an ad-hoc, non-notarized draft.'
+            exit 0
+          fi
+          : "${MACOS_CERTIFICATE_P12:?Missing certificate}" "${MACOS_CERTIFICATE_PASSWORD:?Missing certificate password}"
+          : "${MACOS_SIGNING_IDENTITY:?Missing signing identity}" "${APPLE_ID:?Missing Apple ID}"
+          : "${APPLE_APP_PASSWORD:?Missing app-specific password}" "${APPLE_TEAM_ID:?Missing team ID}"
+          keychain="$RUNNER_TEMP/faux-fan-release.keychain-db"
+          password="$(openssl rand -hex 32)"
+          echo "::add-mask::$password"
+          printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          xcrun notarytool store-credentials faux-fan-notary --keychain "$keychain" \
+            --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID"
+          echo "SIGNING_IDENTITY=$MACOS_SIGNING_IDENTITY" >> "$GITHUB_ENV"
+          echo "SIGNING_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+          echo 'NOTARY_PROFILE=faux-fan-notary' >> "$GITHUB_ENV"
+      - name: Build release assets
+        run: |
+          bash scripts/package.sh "$TAG"
+          {
+            echo 'Requires a supported fanless Apple Silicon MacBook Air and macOS 13+.'
+            echo
+            if grep -q '^Notarized: yes$' "dist/$TAG/build-info.txt"; then
+              echo 'Signed with Developer ID and notarized by Apple.'
+            else
+              echo '**Ad-hoc signed, not notarized.** Intended for private testing; Gatekeeper may block this download. Building from source is recommended until distribution signing is configured.'
+            fi
+            echo
+            echo 'Stop cooling & quit the previous version before replacing the app. Existing narrow Low Power Mode authorization is reused.'
+            echo 'Verify the downloaded assets with `shasum -a 256 -c SHA256SUMS.txt`.'
+          } > "dist/$TAG/release-notes.md"
+      - name: Upload release assets
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-assets
+          path: |
+            dist/${{ env.TAG }}/*.zip
+            dist/${{ env.TAG }}/SHA256SUMS.txt
+            dist/${{ env.TAG }}/build-info.txt
+            dist/${{ env.TAG }}/release-notes.md
+          if-no-files-found: error
+          retention-days: 14
+      - name: Remove signing material
+        if: always()
+        run: |
+          if [[ -f "$RUNNER_TEMP/faux-fan-release.keychain-db" ]]; then
+            security delete-keychain "$RUNNER_TEMP/faux-fan-release.keychain-db"
+          fi
+          rm -f "$RUNNER_TEMP/certificate.p12"
+
+  draft:
+    name: Create draft release
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: release-assets
+          path: assets
+      - name: Create or update a draft, never overwrite a published release
+        run: |
+          printf '\n\n' >> assets/release-notes.md
+          gh api "repos/$GH_REPO/releases/generate-notes" -f tag_name="$TAG" --jq .body >> assets/release-notes.md
+          if gh release view "$TAG" --json isDraft > release.json 2>/dev/null; then
+            test "$(jq -r .isDraft release.json)" = true || { echo 'Published releases are immutable; use a new version.' >&2; exit 1; }
+            gh release upload "$TAG" assets/*.zip assets/SHA256SUMS.txt assets/build-info.txt --clobber
+            gh release edit "$TAG" --notes-file assets/release-notes.md
+          else
+            gh release create "$TAG" --verify-tag --draft --title "Faux Fan $TAG" \
+              --notes-file assets/release-notes.md \
+              assets/*.zip assets/SHA256SUMS.txt assets/build-info.txt
+          fi

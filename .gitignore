@@ -3,3 +3,11 @@ DerivedData/
 *.xcuserstate
 xcuserdata/
 .DS_Store
+dist/
+__pycache__/
+*.pyc
+*.p12
+*.p8
+*.keychain-db
+.env
+.env.*

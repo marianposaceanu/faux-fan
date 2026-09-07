@@ -4,12 +4,39 @@ A tiny, dependency-free macOS cooling utility for fanless Apple Silicon MacBook 
 
 The UI uses standard AppKit `NSStatusItem`, `NSMenu`, and `NSMenuItem` components, inheriting Tahoe's native appearance and screen-aware menu positioning. There are no SwiftUI hosting views, custom popovers, charts, or custom window coordinates. Open menus show completed samples without flashing an intermediate busy state, and unchanged menu items are not invalidated. Hidden menus incur no UI-refresh work.
 
+## Architecture
+
+```diagram
+                      ┌─────────────────────────┐
+                      │ Optional Swift/AppKit UI│
+                      │ Hide icon → UI exits    │
+                      └────────────┬────────────┘
+                                   ↕ Same-user Unix socket
+                      ┌────────────┴────────────┐
+                      │ Detached C core         │
+                      │ Policy + ownership      │
+                      │ Keeps working headless  │
+                      └────────────┬────────────┘
+             ┌─────────────────────┼─────────────────────┐
+             ▼                     ▼                     ▼
+    ┌─────────────────┐   ┌─────────────────┐   ┌─────────────────┐
+    │ AppleSMC        │   │ Power profiles  │   │ Narrow sudo rule│
+    │ Read CPU temps  │   │ Read preferences│   │ pmset LPM 0 / 1 │
+    └─────────────────┘   └─────────────────┘   └─────────────────┘
+```
+
+Box-and-arrow style inspired by [ASCII Diagrams](https://asciidiagrams.github.io/). Only the two authorized `pmset` writes run with elevated privileges; neither the UI nor core runs as root.
+
+[Contributing & Conventional Commits](CONTRIBUTING.md) · [Release process](RELEASING.md) · [CI](https://github.com/marianposaceanu/faux-fan/actions/workflows/ci.yml)
+
 ## Run
 
 1. Open `FauxFan.xcodeproj` in Xcode 16 or newer.
 2. Select **FauxFan → My Mac** and Run (⌘R). Requires macOS 13+ and Apple Silicon. Xcode builds the UI and bundled C core using the project's configured signing identity.
 3. Click the half-fan in the menu bar. Monitoring starts immediately.
 4. Choose **Enable automatic cooling**, review the permission explanation, and authorize once with an administrator account. Subsequent launches remember the automation setting.
+
+For another developer account, select your own signing team in Xcode. CI builds without signing credentials. Downloadable releases, when available, are in the private repository's [Releases](https://github.com/marianposaceanu/faux-fan/releases); check their signing/notarization status before installing.
 
 Command-line build (does not change your selected Xcode):
 
