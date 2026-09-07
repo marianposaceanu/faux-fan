@@ -9,22 +9,14 @@ enum CoreClient {
         return arguments[index + 1]
     }
 
-    static func text<T>(_ field: T) -> String {
-        withUnsafeBytes(of: field) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
+    static func request(_ command: CoreCommand) throws -> CoreSnapshot {
+        do { return try CoreIPC.request(command, path: fixtureSocket) }
+        catch let error as CoreFailure { throw PowerError.message(error.message) }
     }
 
-    static func request(_ command: Int) throws -> ff_snapshot {
-        var snapshot = ff_snapshot()
-        var error = [CChar](repeating: 0, count: 512)
-        guard ff_core_request(fixtureSocket, UInt32(command), &snapshot, &error) else {
-            throw PowerError.message(String(cString: error))
-        }
-        return snapshot
-    }
-
-    static func connect() throws -> ff_snapshot {
-        if fixtureSocket != nil { return try request(FF_STATUS) }
-        if let snapshot = try? request(FF_STATUS) { return snapshot }
+    static func connect() throws -> CoreSnapshot {
+        if fixtureSocket != nil { return try request(.status) }
+        if let snapshot = try? request(.status) { return snapshot }
         guard let executable = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("faux-fan-core") else {
             throw PowerError.message("The bundled core executable is missing.")
         }
@@ -37,7 +29,7 @@ enum CoreClient {
         try launcher.run()
         launcher.waitUntilExit() // Only the short-lived launcher, never the detached core.
         for _ in 0..<40 {
-            if let snapshot = try? request(FF_STATUS) { return snapshot }
+            if let snapshot = try? request(.status) { return snapshot }
             Thread.sleep(forTimeInterval: 0.05)
         }
         throw PowerError.message("The background core could not start. Stop any older Faux Fan core before reopening an updated app.")

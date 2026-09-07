@@ -1,6 +1,6 @@
 # Faux Fan
 
-A tiny, dependency-free macOS cooling utility for fanless Apple Silicon MacBook Airs. An optional half-fan icon opens live CPU temperatures, power profiles, automation status, and a per-sensor submenu. A separate unprivileged C core keeps working when the UI exits. No Dock icon, accounts, Internet access, analytics, or root daemon.
+A tiny, dependency-free macOS cooling utility for fanless Apple Silicon MacBook Airs. An optional half-fan icon opens live CPU temperatures, power profiles, automation status, and a per-sensor submenu. A separate unprivileged Swift core keeps working when the UI exits. No Dock icon, accounts, Internet access, analytics, or root daemon.
 
 The UI uses standard AppKit `NSStatusItem`, `NSMenu`, and `NSMenuItem` components, inheriting Tahoe's native appearance and screen-aware menu positioning. There are no SwiftUI hosting views, custom popovers, charts, or custom window coordinates. Open menus show completed samples without flashing an intermediate busy state, and unchanged menu items are not invalidated. Hidden menus incur no UI-refresh work.
 
@@ -13,7 +13,7 @@ The UI uses standard AppKit `NSStatusItem`, `NSMenu`, and `NSMenuItem` component
                       └────────────┬────────────┘
                                    ↕ Same-user Unix socket
                       ┌────────────┴────────────┐
-                      │ Detached C core         │
+                      │ Detached Swift core     │
                       │ Policy + ownership      │
                       │ Keeps working headless  │
                       └────────────┬────────────┘
@@ -32,7 +32,7 @@ Box-and-arrow style inspired by [ASCII Diagrams](https://asciidiagrams.github.io
 ## Run
 
 1. Open `FauxFan.xcodeproj` in Xcode 16 or newer.
-2. Select **FauxFan → My Mac** and Run (⌘R). Requires macOS 13+ and Apple Silicon. Xcode builds the UI and bundled C core using the project's configured signing identity.
+2. Select **FauxFan → My Mac** and Run (⌘R). Requires macOS 13+ and Apple Silicon. Xcode builds the UI and bundled Swift core using the project's configured signing identity.
 3. Click the half-fan in the menu bar. Monitoring starts immediately.
 4. Choose **Enable automatic cooling**, review the permission explanation, and authorize once with an administrator account. Subsequent launches remember the automation setting.
 
@@ -55,9 +55,34 @@ open '.build/Build/Products/Release/Faux Fan.app'
 - This does **not** install a login item or LaunchAgent. Open the app after login/reboot. The core is detached from the UI, not automatically restarted after a crash; reopening the app recovers its saved ownership. Headless errors pause automation and can be inspected by reopening the UI.
 - Before updating/rebuilding a running version, use **Stop cooling & quit** (reopen the UI first if hidden), so the next launch starts the newly bundled core. Never run an older monolithic version alongside the new core.
 
-The C core owns hardware detection, SMC reads, thermal policy, power writes, and the ownership journal. It uses a single event loop with power-aware kernel timers. The UI only requests snapshots and sends commands over a bounded, versioned local Unix socket in a mode-0700 user-private directory. Both ends check the peer UID; a file lock prevents competing cores. There are no TCP ports or additional privileged permissions. Visible-menu requests renew a short lease; closing/crashing the UI cannot leave fast menu polling running indefinitely.
+The Swift core owns hardware detection, SMC reads, thermal policy, power writes, and the ownership journal. It uses a single event loop with power-aware kernel timers, without Foundation, AppKit, Combine, or an async runtime in its source. The UI only requests snapshots and sends commands over a bounded, versioned local Unix socket in a mode-0700 user-private directory. Both ends check the peer UID; a file lock prevents competing cores. There are no TCP ports or additional privileged permissions. Visible-menu requests renew a short lease; closing/crashing the UI cannot leave fast menu polling running indefinitely.
 
-For memory measurements, use `vmmap -summary <core-pid>` outside Xcode and look at **Physical footprint**, not RSS or total mapped libraries. A local M4 Air read-only core fixture measured about **1.6 MB** after real sensor/profile polling and UI detach/reconnect. That fixture disables preference persistence and power writes; it is not a guarantee of production footprint on every OS or during transitions. Keeping the UI visible incurs its separate AppKit/Swift footprint.
+The production implementation is entirely Swift:
+
+- `Core/CoolingEngine.swift`: state transitions and ownership journal; injected effects make failure cases testable without real writes.
+- `Core/CoreServer.swift` and `Core/Main.swift`: lock, socket, timers, signals, and a `posix_spawn` launcher. Swift never continues after `fork`; a fresh child detaches with `setsid` and acquires the lock before ownership recovery.
+- `FauxFan/ThermalPolicy.swift`: pure value-type policy with optional timestamps and typed decisions.
+- `FauxFan/SystemAccess.swift`: AppleSMC, hardware allowlist, strict profile parsing, and bounded subprocesses. Unsafe pointers stay at OS/ABI boundaries; SMC fields use explicit wire offsets rather than Swift struct layout.
+- `FauxFan/CoreIPC.swift`: typed commands/snapshots with explicit encoding compatible with the original 960-byte protocol-1 C record. Existing ownership preferences and sudoers permission are unchanged.
+
+For memory measurements, use `vmmap -summary <core-pid>` outside Xcode and look at **Physical footprint**, not RSS or total mapped libraries. The optimized Swift read-only core measured **1,824 KiB (~1.78 MiB)** on the local M4 Air after 45 seconds of background sensor/profile polling (peak 1,840 KiB). Its real UI adapter also passed connect/sample/hide/reconnect/stop checks. This fixture disables preference persistence and power writes; it is not a guarantee of production footprint on every OS or during transitions. Keeping the UI visible incurs its separate AppKit/Swift footprint.
+
+### C versus bare Swift experiment
+
+Run `python3 scripts/compare-memory.py` on a supported Air with a full Git clone (about three minutes). This preserves the **original pre-rewrite experiment**, extracting its historical C readers from Git into `.build`, not into the production build. It builds matched C and ordinary Swift sampling fixtures outside Xcode, not replacement production cores. Swift uses a struct, arrays, an optional maximum, and a lazy collection operation, importing Darwin rather than Foundation/AppKit. Both link the same historical C hardware/profile reader objects and CoreFoundation/IOKit. C uses `-Os`; Swift uses `-Osize -whole-module-optimization`; both target arm64/macOS 13.
+
+Measured on 2026-09-07, M4 Air (`Mac16,12`), macOS 26.6.2, Swift 6.3.3 / Apple clang 21:
+
+| Physical footprint (KiB, `vmmap`) | C | Swift |
+| --- | ---: | ---: |
+| Before hardware I/O, all three runs | 1,440 | 1,424 |
+| After polling, run 1 | 1,808 | 1,760 |
+| After polling, run 2 (reversed launch order) | 1,824 | 1,792 |
+| After polling, run 3 | 1,792 | 1,760 |
+
+Each pair runs concurrently for roughly 55 seconds: five CPU-temperature samples ten seconds apart, with two profile reads forty seconds apart. All samples/profile reads succeeded. Captures are at approximately 2 and 49 seconds. Median total process CPU time was about 17 ms for each language; this includes startup and measurement effects, excludes final report formatting, and is not a throughput benchmark. Executables were 37,760 bytes (C) and 58,072 bytes (Swift), excluding shared libraries.
+
+**Result: essentially the same footprint for this workload**, not a multi-megabyte Swift penalty. Differences of a few memory pages are not evidence that Swift is inherently smaller. Shared-library mappings are not counted as if each process privately owns them. This historical experiment omits the policy, socket server, ownership persistence, power transitions, and long-running/error behavior; see the separate Swift core measurement above. Raw `vmmap`, workload, and toolchain/linkage reports are saved under `.build/memory-comparison/` and are overwritten on rerun. This hardware-dependent experiment is intentionally not part of CI.
 
 ## Adaptive cooling
 
@@ -112,7 +137,7 @@ There are no wildcard arguments, root shells, or app-writable privileged executa
 ## Verify without changing power settings
 
 ```sh
-bash scripts/check.sh             # C policy, core safety/IPC/lifecycle, parser, and native menu checks
+bash scripts/check.sh             # Swift policy, SMC, core safety/IPC/lifecycle, parser, and native menu checks
 bash scripts/check.sh --sensors   # Also read this Mac's real CPU sensors and profiles
 # Quit any running copy first, then inspect a native menu fixture:
 open '.build/Build/Products/Release/Faux Fan.app' --args --preview-state cooling
@@ -120,4 +145,4 @@ open '.build/Build/Products/Release/Faux Fan.app' --args --preview-state cooling
 
 Preview states are `monitoring`, `cooling`, and `unavailable`. Click the status icon to inspect the real native menu; use macOS screenshots or Accessibility tools to verify it. Preview mode does not read/write preferences, request privileges, or change power settings, including when quitting a simulated cooling cycle. The thermal checks use a simulated clock, so no stress test is needed. Privileged installation and actual `pmset` writes require an explicit manual acceptance test; they are not exercised by this suite.
 
-`Tests/ReadOnlyCore.c` builds a core fixture using real read-only hardware/profile access, with persistence and all power writes disabled at compile time. It requires an isolated socket path (optionally followed by `--daemon`). `Tests/CoreProbe.c` sends commands to an explicitly supplied fixture socket. The UI's `--preview-core-socket <path>` option connects only to that fixture and never falls back to launching the production core. These are intended for headless memory and UI integration checks; regular builds have no core test mode.
+`scripts/check.sh` builds `.build/checks/read-only-core` with `CORE_READ_ONLY`: real read-only hardware/profile access, with persistence and all power writes disabled at compile time. It requires an isolated socket path (optionally followed by `--daemon`). `Tests/CoreProbe.swift` sends commands to an explicitly supplied fixture socket. The UI's `--preview-core-socket <path>` option connects only to that fixture and never falls back to launching the production core. `Tests/CoreClientChecks.swift` exercises the real UI adapter against that fixture. These are intended for headless memory and UI integration checks; regular builds have no core test mode. The hardware-independent `CORE_TESTING` executable uses synthetic readings and is the only server launched by default CI checks.

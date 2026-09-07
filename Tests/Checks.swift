@@ -112,7 +112,7 @@ struct Checks {
             if hardware.supported { expect(sample.hottest != nil, "Supported hardware must return real CPU temperatures") }
             let cachedSample = TemperatureSample.read(hardware)
             if hardware.supported { expect(cachedSample.hottest != nil, "Cached metadata still returns live temperatures") }
-            guard let preferences = ff_copy_power_preferences() as? [String: Any] else {
+            guard let preferences = CorePower.copyPowerPreferences() as? [String: Any] else {
                 preconditionFailure("Native profile SPI unavailable on this test machine")
             }
             let native = try PowerSettings.parse(preferences)
@@ -120,7 +120,7 @@ struct Checks {
             expect(native == subprocess, "Native battery and AC profiles must match pmset")
             print("Current profiles: \(try PowerControl.settings())")
             print("Native profile reader matches pmset; cached sensor reads succeeded.")
-            ff_smc_close()
+            SMCAccess.close()
         }
     }
 }

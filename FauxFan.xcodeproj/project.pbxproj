@@ -110,7 +110,7 @@
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
 			files = ();
-			inputPaths = ("$(SRCROOT)/Core/main.c", "$(SRCROOT)/FauxFan/SMC.c", "$(SRCROOT)/FauxFan/SMC.h", "$(SRCROOT)/FauxFan/CoreSupport.c", "$(SRCROOT)/FauxFan/CoreSupport.h", "$(SRCROOT)/FauxFan/CoreIPC.c", "$(SRCROOT)/FauxFan/CoreIPC.h", "$(SRCROOT)/FauxFan/ThermalPolicy.c", "$(SRCROOT)/FauxFan/ThermalPolicy.h", "$(SRCROOT)/scripts/build-core.sh");
+			inputPaths = ("$(SRCROOT)/Core/Main.swift", "$(SRCROOT)/Core/CoolingEngine.swift", "$(SRCROOT)/Core/CoreServer.swift", "$(SRCROOT)/FauxFan/SystemAccess.swift", "$(SRCROOT)/FauxFan/CoreIPC.swift", "$(SRCROOT)/FauxFan/ThermalPolicy.swift", "$(SRCROOT)/scripts/build-core.sh");
 			name = "Build headless core";
 			outputPaths = ("$(TARGET_BUILD_DIR)/$(EXECUTABLE_FOLDER_PATH)/faux-fan-core");
 			runOnlyForDeploymentPostprocessing = 0;
@@ -164,7 +164,6 @@
 				PRODUCT_BUNDLE_IDENTIFIER = dev.fauxfan.app;
 				PRODUCT_NAME = "Faux Fan";
 				PROVISIONING_PROFILE_SPECIFIER = "";
-				SWIFT_OBJC_BRIDGING_HEADER = FauxFan/Bridge.h;
 			};
 			name = Debug;
 		};
@@ -189,7 +188,6 @@
 				PRODUCT_BUNDLE_IDENTIFIER = dev.fauxfan.app;
 				PRODUCT_NAME = "Faux Fan";
 				PROVISIONING_PROFILE_SPECIFIER = "";
-				SWIFT_OBJC_BRIDGING_HEADER = FauxFan/Bridge.h;
 			};
 			name = Release;
 		};

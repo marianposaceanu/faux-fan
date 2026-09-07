@@ -1,7 +1,7 @@
 import AppKit
 import Combine
 
-/// UI snapshot adapter. Only the C core owns sensors, thermal decisions and power writes.
+/// UI snapshot adapter. Only the headless core owns sensors, thermal decisions and power writes.
 @MainActor
 final class Monitor: ObservableObject {
     @Published var sample = TemperatureSample(values: [:])
@@ -30,7 +30,7 @@ final class Monitor: ObservableObject {
                                at: ProcessInfo.processInfo.systemUptime)
     }
     var pollTolerance: TimeInterval {
-        ff_policy_tolerance(nextPollInterval ?? 0, menuVisible)
+        ThermalPolicy.tolerance(interval: nextPollInterval ?? 0, menuVisible: menuVisible)
     }
     var lowPowerActive: Bool {
         preview ? settings?.bothOn == true : ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -49,21 +49,18 @@ final class Monitor: ObservableObject {
         hardware = preview ? Hardware(model: "Mac16,12", name: "MacBook Air · M4", keys: ["Tp01"]) : .current()
     }
 
-    private func apply(_ snapshot: ff_snapshot) {
+    private func apply(_ snapshot: CoreSnapshot) {
         connected = true
         enabled = snapshot.enabled
         ownsLowPower = snapshot.owns
-        settings = snapshot.profiles_valid ? PowerSettings(battery: snapshot.battery, charger: snapshot.charger) : nil
+        settings = snapshot.profilesValid ? PowerSettings(battery: snapshot.battery, charger: snapshot.charger) : nil
         coreInterval = snapshot.interval > 0 ? snapshot.interval : nil
         coreHold = snapshot.hold
-        let message = CoreClient.text(snapshot.error)
+        let message = snapshot.error
         error = message.isEmpty ? nil : message
-        let values = withUnsafeBytes(of: snapshot.values) { Array($0.bindMemory(to: Double.self)) }
-        let keys = withUnsafeBytes(of: snapshot.keys) { Array($0) }
         var readings: [String: Double] = [:]
-        for i in 0..<20 where values[i].isFinite {
-            let key = String(decoding: keys[(i * 5)..<(i * 5 + 5)].prefix(while: { $0 != 0 }), as: UTF8.self)
-            if !key.isEmpty { readings[key] = values[i] }
+        for (key, value) in zip(snapshot.keys, snapshot.values) where !key.isEmpty && value.isFinite {
+            readings[key] = value
         }
         sample = TemperatureSample(values: readings)
     }
@@ -105,7 +102,7 @@ final class Monitor: ObservableObject {
         immediateRefresh = false
         defer { busy = false; schedule() }
         do {
-            apply(try await Task.detached { try CoreClient.request(visible ? FF_VISIBLE : FF_HIDDEN) }.value)
+            apply(try await Task.detached { try CoreClient.request(visible ? .visible : .hidden) }.value)
             remoteVisible = visible
         } catch { self.error = error.localizedDescription; connected = false }
     }
@@ -126,7 +123,7 @@ final class Monitor: ObservableObject {
                     guard alert.runModal() == .alertFirstButtonReturn else { return }
                     try await Task.detached { try PowerControl.authorize() }.value
                 }
-                apply(try await Task.detached { try CoreClient.request(disabling ? FF_PAUSE : FF_ENABLE) }.value)
+                apply(try await Task.detached { try CoreClient.request(disabling ? .pause : .enable) }.value)
             } catch { self.error = error.localizedDescription }
         }
     }
@@ -137,7 +134,7 @@ final class Monitor: ObservableObject {
         Task {
             defer { busy = false; schedule() }
             do {
-                apply(try await Task.detached { try CoreClient.request(FF_PAUSE) }.value)
+                apply(try await Task.detached { try CoreClient.request(.pause) }.value)
                 guard !ownsLowPower, error == nil else { return }
                 try await Task.detached { try PowerControl.revoke() }.value
             } catch { self.error = error.localizedDescription }
@@ -150,7 +147,7 @@ final class Monitor: ObservableObject {
         busy = true
         defer { busy = false }
         do {
-            apply(try await Task.detached { try CoreClient.request(FF_HIDDEN) }.value)
+            apply(try await Task.detached { try CoreClient.request(.hidden) }.value)
             timer?.invalidate()
             return true // Deliberately do not pause, restore or stop the core.
         } catch { self.error = error.localizedDescription; connected = false; return false }
@@ -163,7 +160,7 @@ final class Monitor: ObservableObject {
         busy = true
         defer { busy = false }
         do {
-            let snapshot = try await Task.detached { try CoreClient.request(FF_STOP) }.value
+            let snapshot = try await Task.detached { try CoreClient.request(.stop) }.value
             apply(snapshot)
             if snapshot.stopped { return true }
         } catch { self.error = error.localizedDescription; connected = false }

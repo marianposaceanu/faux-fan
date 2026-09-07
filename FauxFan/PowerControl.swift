@@ -7,16 +7,14 @@ struct PowerSettings: Equatable {
     var bothOn: Bool { battery && charger }
 
     static func parse(_ preferences: [String: Any]) throws -> PowerSettings {
-        var native = ff_power()
-        guard ff_power_parse(preferences as CFDictionary, &native) else {
+        guard let native = CorePower.parse(preferences: preferences as CFDictionary) else {
             throw PowerError.message("Could not read both power profiles. Automation is paused.")
         }
         return PowerSettings(battery: native.battery, charger: native.charger)
     }
 
     static func parse(_ text: String) throws -> PowerSettings {
-        var native = ff_power()
-        guard ff_power_parse_text(text, &native) else {
+        guard let native = CorePower.parse(text: text) else {
             throw PowerError.message("Could not read both power profiles. Automation is paused.")
         }
         return PowerSettings(battery: native.battery, charger: native.charger)
@@ -47,11 +45,7 @@ enum PowerControl {
     }
 
     static func settings(fresh: Bool = false) throws -> PowerSettings {
-        var native = ff_power()
-        var error = [CChar](repeating: 0, count: 512)
-        guard ff_power_read(&native, fresh, &error) else {
-            throw PowerError.message(String(cString: error))
-        }
+        let native = try CorePower.read(fresh: fresh)
         return PowerSettings(battery: native.battery, charger: native.charger)
     }
 

@@ -29,7 +29,7 @@ python3 scripts/check-commits.py --range HEAD
 bash scripts/check.sh
 ```
 
-CI runs repository checks on Linux and hardware-independent C/Swift tests plus unsigned Debug/Release builds on an Apple Silicon macOS runner. Failures retain diagnostic logs for seven days. Actions are pinned to commit hashes; Dependabot proposes weekly updates. Private-repository Actions usage counts against the owner's plan.
+CI runs repository checks on Linux and hardware-independent Swift tests plus unsigned Debug/Release builds on an Apple Silicon macOS runner. Python exercises the isolated core's socket/lifecycle contract. Failures retain diagnostic logs for seven days. Actions are pinned to commit hashes; Dependabot proposes weekly updates. Private-repository Actions usage counts against the owner's plan.
 
 For hardware checks use `bash scripts/check.sh --sensors` (read-only). For UI changes, inspect the native menu using the documented preview fixtures. Never exercise real power writes or administrator setup as an automated test. Changes to the thermal policy, authorization, and ownership/restoration need explicit safety review.
 
