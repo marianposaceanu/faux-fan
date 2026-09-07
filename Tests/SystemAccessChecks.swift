@@ -59,6 +59,10 @@ private func testSMC() {
     values[code("FLT1")] = (4, code("flt "), 0xa5, Array(withUnsafeBytes(of: Float(43.5)) { $0 }))
     check(SystemAccessTest.readSMC("FLT1") == 43.5, "reads must stay live")
     check(metadataCalls[code("FLT1")] == 1 && readCalls[code("FLT1")] == 2, "metadata was not cached")
+    DispatchQueue.concurrentPerform(iterations: 100) { _ in
+        check(SystemAccessTest.readSMC("FLT1") == 43.5, "concurrent SMC read failed")
+    }
+    check(readCalls[code("FLT1")] == 102 && metadataCalls[code("FLT1")] == 1, "SMC access was not serialized")
     check(SystemAccessTest.readSMC("SP78") == -1.5, "sp78 decoding failed")
     check(SystemAccessTest.readSMC("UI8 ") == 201, "ui8 decoding failed")
 

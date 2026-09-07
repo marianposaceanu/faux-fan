@@ -79,6 +79,10 @@ final class Monitor: ObservableObject {
         guard menuVisible != visible else { return }
         menuVisible = visible
         immediateRefresh = true
+        if visible && !connected && !busy {
+            start() // Retry on user interaction, not with hidden background polling.
+            return
+        }
         if !busy { schedule() }
     }
 

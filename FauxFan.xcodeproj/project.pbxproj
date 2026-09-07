@@ -110,7 +110,7 @@
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
 			files = ();
-			inputPaths = ("$(SRCROOT)/Core/Main.swift", "$(SRCROOT)/Core/CoolingEngine.swift", "$(SRCROOT)/Core/CoreServer.swift", "$(SRCROOT)/FauxFan/SystemAccess.swift", "$(SRCROOT)/FauxFan/CoreIPC.swift", "$(SRCROOT)/FauxFan/ThermalPolicy.swift", "$(SRCROOT)/scripts/build-core.sh");
+			inputPaths = ("$(SRCROOT)/Core/Main.swift", "$(SRCROOT)/Core/CoolingEngine.swift", "$(SRCROOT)/Core/CoreRuntime.swift", "$(SRCROOT)/Core/CoreServer.swift", "$(SRCROOT)/FauxFan/SystemAccess.swift", "$(SRCROOT)/FauxFan/CoreIPC.swift", "$(SRCROOT)/FauxFan/ThermalPolicy.swift", "$(SRCROOT)/scripts/build-core.sh");
 			name = "Build headless core";
 			outputPaths = ("$(TARGET_BUILD_DIR)/$(EXECUTABLE_FOLDER_PATH)/faux-fan-core");
 			runOnlyForDeploymentPostprocessing = 0;

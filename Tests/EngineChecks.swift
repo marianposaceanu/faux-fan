@@ -4,7 +4,9 @@ private func expect(_ value: @autoclosure () -> Bool, _ message: String) {
     precondition(value(), message)
 }
 
-private final class Fake {
+/// A single-threaded double: these checks drive the engine directly with a
+/// simulated clock, never through the runtime's worker.
+private final class Fake: @unchecked Sendable {
     var now = 0.0, wall = 1_000.0, temperature = 55.0
     var power = CorePower(battery: false, charger: false)
     var reads: [Bool] = [], writes: [Bool] = [], saves: [(Bool, Bool)] = []

@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Hardware-independent lifecycle checks for the CORE_TESTING Swift core."""
+"""Hardware-independent lifecycle checks for the CORE_TESTING Swift core.
+
+The core is concurrent, so these also cover independent connections and
+termination signals delivered during a blocked initialization.
+"""
 import os
 import select
 import signal
@@ -57,29 +61,64 @@ def main():
             assert first[6] == 1 and len(first) == SIZE
             abandoned = socket.socket(socket.AF_UNIX); abandoned.connect(path); abandoned.sendall(b"\x01"); abandoned.close()
             slow = socket.socket(socket.AF_UNIX); slow.connect(path); slow.sendall(b"\x01\0")
-            if "--concurrent" in sys.argv:
-                start = time.monotonic()
-                assert request(path, STATUS)[6] == 1
-                assert time.monotonic() - start < .5, "slow client blocked independent status request"
+            # A half-open client must not delay another connection's status.
+            start = time.monotonic()
+            assert request(path, STATUS)[6] == 1
+            assert time.monotonic() - start < .5, "slow client blocked independent status request"
             time.sleep(1.1); slow.close()
             assert request(path, STATUS)[6] == 1
+
+            # Saturation is intentionally bounded: excess same-user connections
+            # may be rejected, but draining them must restore normal service.
+            stalled = []
+            rejected = 0
+            try:
+                for _ in range(16):
+                    client = socket.socket(socket.AF_UNIX)
+                    client.settimeout(.5)
+                    try:
+                        client.connect(path)
+                        client.sendall(b"\x01")
+                        stalled.append(client)
+                    except OSError:
+                        rejected += 1
+                        client.close()
+                    time.sleep(.01)
+                for client in select.select(stalled, [], [], .2)[0]:
+                    try:
+                        rejected += client.recv(SIZE) == b""
+                    except OSError:
+                        rejected += 1
+                assert rejected > 0, "connection overload did not enforce its bound"
+            finally:
+                for client in stalled: client.close()
+            deadline = time.monotonic() + 4
+            while True:
+                try:
+                    assert request(path, STATUS)[6] == 1
+                    break
+                except (OSError, RuntimeError):
+                    if time.monotonic() >= deadline: raise
+                    time.sleep(.05)
+            assert core.poll() is None, "connection overload terminated the core"
+
             duplicate = subprocess.run([binary, path], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
             assert duplicate.returncode == 1
             assert request(path, STOP)[11] == 1
             assert core.wait(timeout=3) == 0
             assert not os.path.exists(path)
 
-            if "--concurrent" in sys.argv:
-                for termination in (signal.SIGTERM, signal.SIGINT):
-                    starting = subprocess.Popen(
-                        [binary, path], stderr=subprocess.PIPE,
-                        env={**os.environ, "FF_TEST_SLOW_START": "1"})
-                    processes.append(starting)
-                    assert select.select([starting.stderr], [], [], 3)[0], "startup fixture not ready"
-                    assert starting.stderr.readline() == b"initializing\n"
-                    starting.send_signal(termination)
-                    assert starting.wait(timeout=4) == 0, "startup signal did not stop gracefully"
-                    assert not os.path.exists(path)
+            # Signals arriving while initialization blocks are buffered, not lost.
+            for termination in (signal.SIGTERM, signal.SIGINT):
+                starting = subprocess.Popen(
+                    [binary, path], stderr=subprocess.PIPE,
+                    env={**os.environ, "FF_TEST_SLOW_START": "1"})
+                processes.append(starting)
+                assert select.select([starting.stderr], [], [], 3)[0], "startup fixture not ready"
+                assert starting.stderr.readline() == b"initializing\n"
+                starting.send_signal(termination)
+                assert starting.wait(timeout=4) == 0, "startup signal did not stop gracefully"
+                assert not os.path.exists(path)
 
             launcher = subprocess.run([binary, path, "--daemon"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
             assert launcher.returncode == 0

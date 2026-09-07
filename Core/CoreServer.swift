@@ -1,6 +1,13 @@
 import Darwin
+import Dispatch
 
+/// Dispatch readiness sources bridge the Unix socket and termination signals
+/// into structured concurrency. Four handlers, four buffered sockets, and one
+/// waiting socket bound the retained connections; a slow or malicious local
+/// client cannot create unbounded tasks or descriptors.
 enum CoreServer {
+    private static let socketIO = DispatchQueue(label: "dev.fauxfan.core.sockets", attributes: .concurrent)
+
     /// Spawn a clean image rather than forking a process with an initialized Swift runtime.
     /// The short-lived launcher exits; the session-isolated child is adopted by launchd.
     static func detach(arguments: [String]) throws {
@@ -20,7 +27,7 @@ enum CoreServer {
         }
     }
 
-    static func run(path: String, makeEngine: () -> CoolingEngine) throws {
+    static func run(path: String, makeEngine: @escaping @Sendable () -> CoolingEngine) async throws {
         // A separate file lock survives stale-socket replacement. Never follow a
         // symlink or accept a lock writable by another user.
         let lock = open(path + ".lock", O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
@@ -34,11 +41,8 @@ enum CoreServer {
         let server = socket(AF_UNIX, SOCK_STREAM, 0)
         guard server >= 0 else { throw CoreFailure("Cannot open server socket.") }
         defer { close(server) }
-        let queue = kqueue()
-        guard queue >= 0 else { throw CoreFailure("Cannot open event queue.") }
-        defer { close(queue) }
         _ = fcntl(server, F_SETFD, FD_CLOEXEC)
-        _ = fcntl(queue, F_SETFD, FD_CLOEXEC)
+        _ = fcntl(server, F_SETFL, O_NONBLOCK)
         var address = try CoreIPC.address(path)
         unlink(path)  // Only the lock holder may replace a stale socket.
         let bound = withUnsafePointer(to: &address) { pointer in
@@ -52,76 +56,112 @@ enum CoreServer {
         signal(SIGPIPE, SIG_IGN)
         signal(SIGTERM, SIG_IGN)
         signal(SIGINT, SIG_IGN)
-        var events = [
-            event(UInt64(server), EVFILT_READ), event(UInt64(SIGTERM), EVFILT_SIGNAL),
-            event(UInt64(SIGINT), EVFILT_SIGNAL),
-        ]
-        guard kevent64(queue, &events, 3, nil, 0, 0, nil) >= 0 else {
-            throw CoreFailure("Cannot register core events.")
-        }
+
+        // Register before initialization can block. A one-element stream retains
+        // a startup signal and coalesces bursts without spawning unbounded tasks.
+        let events = DispatchQueue(label: "dev.fauxfan.core.events")
+        var stopContinuation: AsyncStream<Void>.Continuation!
+        let stopRequests = AsyncStream<Void>(bufferingPolicy: .bufferingNewest(1)) { stopContinuation = $0 }
+        let stopChannel = stopContinuation!
+        let termination = stopSource(SIGTERM, queue: events, channel: stopChannel)
+        let interrupt = stopSource(SIGINT, queue: events, channel: stopChannel)
+
         // Initialization can recover an owned power transition. It must happen
         // only AFTER winning the lock, never in a competing launcher.
-        var engine = makeEngine()
-        while !engine.state.stopped {
-            engine.cadence()
-            var delay = 0.0
-            if engine.state.interval > 0 {
-                if engine.nextSample == 0 { engine.nextSample = engine.now + engine.state.interval }
-                delay = max(0.001, engine.nextSample - engine.now)
-            }
-            if engine.visible && (delay == 0 || engine.visibleUntil - engine.now < delay) {
-                delay = engine.visibleUntil - engine.now
-            }
-            var timer = event(1, EVFILT_TIMER)
-            if delay > 0 {
-                timer.flags = UInt16(EV_ADD | EV_ONESHOT)
-                timer.fflags = UInt32(NOTE_LEEWAY)
-                timer.data = Int64(delay * 1000)
-                timer.ext.1 = UInt64(
-                    ThermalPolicy.tolerance(interval: engine.state.interval, menuVisible: engine.visible) * 1000)
-                guard kevent64(queue, &timer, 1, nil, 0, 0, nil) >= 0 else {
-                    throw CoreFailure("Cannot schedule core timer.")
+        let runtime = await CoolingRuntime.start(makeEngine: makeEngine)
+        var continuation: AsyncStream<Int32>.Continuation!
+        let connections = AsyncStream<Int32>(bufferingPolicy: .bufferingOldest(4)) { continuation = $0 }
+        let channel = continuation!
+        let readable = DispatchSource.makeReadSource(fileDescriptor: server, queue: events)
+        readable.setEventHandler {
+            while true {
+                let client = accept(server, nil, nil)
+                if client < 0 { break }
+                _ = fcntl(client, F_SETFD, FD_CLOEXEC)
+                // Darwin can inherit O_NONBLOCK from the listening socket.
+                _ = fcntl(client, F_SETFL, 0)
+                CoreIPC.options(client, receiveTimeout: 1)
+                guard CoreIPC.sameUser(client) else {
+                    close(client)
+                    continue
                 }
-            } else {
-                timer.flags = UInt16(EV_DELETE)
-                _ = kevent64(queue, &timer, 1, nil, 0, 0, nil)
-            }
-            var received = kevent64_s()
-            if kevent64(queue, nil, 0, &received, 1, 0, nil) < 0 {
-                if errno == EINTR { continue }
-                throw CoreFailure("Core event queue failed.")
-            }
-            switch Int32(received.filter) {
-            case EVFILT_SIGNAL: engine.command(.stop)
-            case EVFILT_TIMER:
-                engine.cadence()
-                if engine.state.interval > 0 { engine.sample(freshDetails: false) }
-                engine.nextSample = 0
-            case EVFILT_READ: serve(server, engine: &engine)
-            default: break
+                switch channel.yield(client) {
+                case .enqueued: break
+                case .dropped, .terminated: close(client)
+                @unknown default: close(client)
+                }
             }
         }
+        let shutdown = Task {
+            for await _ in stopRequests {
+                // A failed restore refuses to stop, so keep serving and listening.
+                if await runtime.stopForSignal() {
+                    channel.finish()
+                    return
+                }
+            }
+        }
+        readable.resume()
+        await withTaskGroup(of: Void.self) { group in
+            var active = 0
+            for await client in connections {
+                if active == 4 {
+                    await group.next()
+                    active -= 1
+                }
+                active += 1
+                group.addTask {
+                    let stopped = await serve(client, runtime: runtime)
+                    if stopped { channel.finish() }
+                }
+            }
+            // Finish drains buffered sockets and joins handlers. Never cancel a
+            // write in progress or close a descriptor while its worker uses it.
+            await group.waitForAll()
+        }
+        // Wait for readiness callbacks to stop before closing/reusing the fd.
+        await withCheckedContinuation { finished in
+            readable.setCancelHandler { finished.resume() }
+            readable.cancel()
+        }
+        termination.cancel()
+        interrupt.cancel()
+        stopChannel.finish()
+        await shutdown.value
+        await runtime.releaseHardware()
     }
 
-    private static func event(_ id: UInt64, _ filter: Int32) -> kevent64_s {
-        var value = kevent64_s()
-        value.ident = id
-        value.filter = Int16(filter)
-        value.flags = UInt16(EV_ADD)
-        return value
+    /// Kept as two bindings on purpose: collecting Dispatch source existentials
+    /// crashes Swift 6.3 IRGen when the deployment target is macOS 13.
+    private static func stopSource(
+        _ number: Int32, queue: DispatchQueue, channel: AsyncStream<Void>.Continuation
+    ) -> DispatchSourceSignal {
+        let source = DispatchSource.makeSignalSource(signal: number, queue: queue)
+        source.setEventHandler { channel.yield(()) }
+        source.resume()
+        return source
     }
 
-    private static func serve(_ server: Int32, engine: inout CoolingEngine) {
-        let client = accept(server, nil, nil)
-        guard client >= 0 else { return }
-        defer { close(client) }
-        _ = fcntl(client, F_SETFD, FD_CLOEXEC)
-        CoreIPC.options(client, receiveTimeout: 1)
-        var bytes = [UInt8](repeating: 0, count: 4)
-        guard CoreIPC.sameUser(client), CoreIPC.transfer(client, bytes: &bytes, writing: false) else { return }
-        let raw = bytes.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self)) }
-        engine.command(CoreCommand(rawValue: raw))
-        var response = engine.state.encoded()
-        _ = CoreIPC.transfer(client, bytes: &response, writing: true)
+    private static func serve(_ fd: Int32, runtime: CoolingRuntime) async -> Bool {
+        defer { close(fd) }
+        let raw: UInt32? = await withCheckedContinuation { continuation in
+            socketIO.async {
+                var bytes = [UInt8](repeating: 0, count: 4)
+                let received = CoreIPC.transfer(fd, bytes: &bytes, writing: false)
+                continuation.resume(
+                    returning: received
+                        ? bytes.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self)) } : nil)
+            }
+        }
+        guard let raw else { return false }
+        let snapshot = await runtime.command(CoreCommand(rawValue: raw))
+        await withCheckedContinuation { continuation in
+            socketIO.async {
+                var bytes = snapshot.encoded()
+                _ = CoreIPC.transfer(fd, bytes: &bytes, writing: true)
+                continuation.resume()
+            }
+        }
+        return snapshot.stopped
     }
 }

@@ -77,7 +77,8 @@ enum CoreIPC {
         guard count > 0, count + "dev.fauxfan".utf8.count < buffer.count else {
             throw CoreFailure("Cannot access the private core socket directory.")
         }
-        let directory = String(cString: buffer) + "dev.fauxfan"
+        let directory = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            + "dev.fauxfan"
         guard mkdir(directory, 0o700) == 0 || errno == EEXIST else {
             throw CoreFailure("Cannot create the private core socket directory.")
         }

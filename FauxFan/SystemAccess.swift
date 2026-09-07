@@ -1,6 +1,7 @@
 import CoreFoundation
 import Darwin
 import IOKit
+import os
 
 // Shared by the UI and headless executable. Only the latter calls power writes;
 // no Foundation or UI framework is required by the hardware/OS boundary.
@@ -35,7 +36,7 @@ struct CoreHardware {
         guard sysctlbyname("hw.model", &bytes, &size, nil, 0) == 0 else {
             return CoreHardware(model: "", name: "Unsupported Mac · ", keys: [])
         }
-        let model = String(cString: bytes)
+        let model = String(decoding: bytes.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
         #if arch(arm64)
             let supported: [String: (String, [String])] = [
                 "MacBookAir10,1": ("MacBook Air · M1", ["Tp09", "Tp0T", "Tp01", "Tp05", "Tp0D", "Tp0H"]),
@@ -66,6 +67,10 @@ struct CoreHardware {
     }
 
     func temperatures() -> [Double] {
+        SMCAccess.lock.withLock { readTemperatures() }
+    }
+
+    private func readTemperatures() -> [Double] {
         var values = [Double](repeating: .nan, count: 20)
         guard !keys.isEmpty, SMCClient.open() else { return values }
         let fans = SMCClient.read("FNum")
@@ -83,7 +88,12 @@ struct CoreHardware {
     }
 }
 
-enum SMCAccess { static func close() { SMCClient.close() } }
+enum SMCAccess {
+    // The entire sample, including reconnect and metadata lookup, is atomic
+    // relative to close. No caller needs to assume a particular thread identity.
+    fileprivate static let lock = OSAllocatedUnfairLock()
+    static func close() { lock.withLock { SMCClient.close() } }
+}
 
 private enum SMCClient {
     // AppleSMC selector 2 uses an 80-byte C record. Keep it as bytes: Swift's
@@ -127,8 +137,11 @@ private enum SMCClient {
         let type: UInt32
         let attributes: UInt8
     }
-    private static var connection: io_connect_t = 0
-    private static var metadata: [UInt32: Metadata] = [:]
+    // One process-wide IOKit connection and its per-connection key metadata.
+    // Every entry point holds SMCAccess.lock; the unsafe annotation is confined
+    // to this manually synchronized OS boundary, not engine transfers.
+    private nonisolated(unsafe) static var connection: io_connect_t = 0
+    private nonisolated(unsafe) static var metadata: [UInt32: Metadata] = [:]
 
     static func open() -> Bool {
         if connection != 0 { return true }
@@ -212,7 +225,7 @@ private enum SMCClient {
 
     #if CORE_TESTING
         fileprivate typealias TestTransport = (inout [UInt8], inout [UInt8]) -> Bool
-        private static var testTransport: TestTransport?
+        private nonisolated(unsafe) static var testTransport: TestTransport?
         fileprivate static func installTestTransport(_ transport: TestTransport?) {
             close()
             testTransport = transport
@@ -223,11 +236,14 @@ private enum SMCClient {
 #if CORE_TESTING
     enum SystemAccessTest {
         static func installSMCTransport(_ transport: ((inout [UInt8], inout [UInt8]) -> Bool)?) {
+            // The test callback is installed synchronously, never sent to a task.
+            SMCAccess.lock.lock()
+            defer { SMCAccess.lock.unlock() }
             SMCClient.installTestTransport(transport)
         }
-        static func openSMC() -> Bool { SMCClient.open() }
-        static func closeSMC() { SMCClient.close() }
-        static func readSMC(_ key: String) -> Double { SMCClient.read(key) }
+        static func openSMC() -> Bool { SMCAccess.lock.withLock { SMCClient.open() } }
+        static func closeSMC() { SMCAccess.close() }
+        static func readSMC(_ key: String) -> Double { SMCAccess.lock.withLock { SMCClient.read(key) } }
     }
 #endif
 
@@ -285,15 +301,15 @@ struct CorePower: Equatable {
         let modeKey = cfString("LowPowerMode")
         guard
             let valuePointer = CFDictionaryGetValue(
-                unsafeBitCast(profile, to: CFDictionary.self), Unmanaged.passUnretained(modeKey).toOpaque())
+                unsafeDowncast(profile, to: CFDictionary.self), Unmanaged.passUnretained(modeKey).toOpaque())
         else { return nil }
         let value = unsafeBitCast(valuePointer, to: CFTypeRef.self)
         if CFGetTypeID(value) == CFBooleanGetTypeID() {
-            return CFBooleanGetValue(unsafeBitCast(value, to: CFBoolean.self))
+            return CFBooleanGetValue(unsafeDowncast(value, to: CFBoolean.self))
         }
         guard CFGetTypeID(value) == CFNumberGetTypeID() else { return nil }
         var number = 0.0
-        guard CFNumberGetValue(unsafeBitCast(value, to: CFNumber.self), .doubleType, &number), number.isFinite,
+        guard CFNumberGetValue(unsafeDowncast(value, to: CFNumber.self), .doubleType, &number), number.isFinite,
             number == 0 || number == 1
         else { return nil }
         return number == 1

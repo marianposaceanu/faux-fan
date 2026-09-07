@@ -2,7 +2,9 @@ import Foundation
 
 /// Only injected effects run here. Semaphores hold a fake write on its dedicated
 /// worker so the test can exercise actor reentrancy without touching pmset.
-private final class Effects {
+/// The runtime runs every effect on one serial worker, so this double needs no
+/// internal locking; the unchecked conformance stays inside the test.
+private final class Effects: @unchecked Sendable {
     let entered = DispatchSemaphore(value: 0)
     let proceed = DispatchSemaphore(value: 0)
     var power = CorePower(battery: false, charger: false)
@@ -31,10 +33,10 @@ private final class Effects {
 }
 
 @main
-enum AsyncChecks {
+enum RuntimeChecks {
     static func main() async throws {
         let effects = Effects()
-        let runtime = await AsyncCoolingRuntime.start { effects.engine() }
+        let runtime = await CoolingRuntime.start { effects.engine() }
         _ = await runtime.command(.enable)
         // Opening the menu produces the next hot sample and starts the write.
         let opening = Task { await runtime.command(.visible) }
@@ -75,7 +77,7 @@ enum AsyncChecks {
 
         let failure = Effects()
         failure.power = CorePower(battery: true, charger: true)
-        let owned = await AsyncCoolingRuntime.start {
+        let owned = await CoolingRuntime.start {
             CoolingEngine(
                 hardware: CoreHardware(model: "Fake", name: "CPU", keys: ["TC0P"]),
                 environment: CoreEnvironment(
@@ -89,6 +91,13 @@ enum AsyncChecks {
         precondition(!refused, "signal discarded ownership after failed restore")
         let retained = await owned.command(.status)
         precondition(retained.owns && !retained.stopped && retained.interval == 40)
-        print("AsyncChecks: passed (responsive status, serialized/canceled pause, idle timer, terminal stop, failed restore)")
+        // Shutdown closes the SMC connection on the worker that owns it and must
+        // never wait behind a canceled polling task.
+        await runtime.releaseHardware()
+        let final = await runtime.command(.status)
+        precondition(final.stopped)
+        print(
+            "RuntimeChecks: passed (responsive status, serialized/canceled pause, idle timer, terminal stop,"
+                + " failed restore, hardware release)")
     }
 }

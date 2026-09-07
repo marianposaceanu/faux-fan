@@ -2,18 +2,22 @@ import CoreFoundation
 import Darwin
 
 /// Effects are explicit so safety tests can simulate failures without permission or real power writes.
-struct CoreEnvironment {
-    var now: () -> Double = { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC)) / 1e9 }
-    var wall: () -> Double = CFAbsoluteTimeGetCurrent
-    var temperatures: () -> [Double]
-    var readPower: (Bool) throws -> CorePower = { try CorePower.read(fresh: $0) }
-    var writePower: (Bool) throws -> Void = { try CorePower.set(enabled: $0) }
-    var activePower: (CorePower) -> Bool = { $0.active }
-    var save: (Bool, Bool) -> Bool = OwnershipJournal.save
+/// They are `@Sendable` because the runtime hands a whole engine value to its
+/// serial worker; the compiler, not a convention, checks that transfer.
+struct CoreEnvironment: Sendable {
+    var now: @Sendable () -> Double = { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC)) / 1e9 }
+    var wall: @Sendable () -> Double = CFAbsoluteTimeGetCurrent
+    var temperatures: @Sendable () -> [Double]
+    var readPower: @Sendable (Bool) throws -> CorePower = { try CorePower.read(fresh: $0) }
+    var writePower: @Sendable (Bool) throws -> Void = { try CorePower.set(enabled: $0) }
+    var activePower: @Sendable (CorePower) -> Bool = { $0.active }
+    var save: @Sendable (Bool, Bool) -> Bool = OwnershipJournal.save
 }
 
 enum OwnershipJournal {
-    private static let domain = string("dev.fauxfan.app")
+    // Created per use: an immutable CFString is not `Sendable`, and the journal
+    // is written only on ownership changes, not on the polling path.
+    private static var domain: CFString { string("dev.fauxfan.app") }
     private static func string(_ value: String) -> CFString {
         value.withCString { CFStringCreateWithCString(nil, $0, CFStringBuiltInEncodings.UTF8.rawValue)! }
     }
@@ -38,8 +42,9 @@ enum OwnershipJournal {
     }
 }
 
-/// Single-owner state machine. Only the server event loop mutates this value.
-struct CoolingEngine {
+/// Single-owner state machine. Exactly one worker mutates a given value at a
+/// time: the runtime transfers it in, the worker returns the updated copy.
+struct CoolingEngine: Sendable {
     private(set) var state = CoreSnapshot()
     private var policy = ThermalPolicy()
     private let environment: CoreEnvironment

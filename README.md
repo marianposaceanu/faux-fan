@@ -7,22 +7,26 @@ The UI uses standard AppKit `NSStatusItem`, `NSMenu`, and `NSMenuItem` component
 ## Architecture
 
 ```diagram
-                      ┌─────────────────────────┐
-                      │ Optional Swift/AppKit UI│
-                      │ Hide icon → UI exits    │
-                      └────────────┬────────────┘
-                                   ↕ Same-user Unix socket
-                      ┌────────────┴────────────┐
-                      │ Detached Swift core     │
-                      │ Policy + ownership      │
-                      │ Keeps working headless  │
-                      └────────────┬────────────┘
-             ┌─────────────────────┼─────────────────────┐
-             ▼                     ▼                     ▼
-    ┌─────────────────┐   ┌─────────────────┐   ┌─────────────────┐
-    │ AppleSMC        │   │ Power profiles  │   │ Narrow sudo rule│
-    │ Read CPU temps  │   │ Read preferences│   │ pmset LPM 0 / 1 │
-    └─────────────────┘   └─────────────────┘   └─────────────────┘
+                        ┌────────────────────────────┐
+                        │ Optional Swift/AppKit UI   │
+                        │ Menu bar, no Dock icon     │
+                        │ Hide icon → UI exits       │
+                        └─────────────┬──────────────┘
+                                      ▲
+                                      │   Same-user Unix socket
+                                      ▼   (versioned, peer UID checked)
+                        ┌─────────────┴──────────────┐
+                        │ Detached Swift core        │
+                        │ Thermal policy + ownership │
+                        │ Keeps working headless     │
+                        └─────────────┬──────────────┘
+              ┌───────────────────────┼───────────────────────┐
+              │ read                  │ read                  │ write (sudo)
+              ▼                       ▼                       ▼
+    ┌───────────────────┐   ┌───────────────────┐   ┌───────────────────┐
+    │ AppleSMC          │   │ Power profiles    │   │ Narrow sudo rule  │
+    │ Read CPU temps    │   │ Read preferences  │   │ pmset LPM 0 / 1   │
+    └───────────────────┘   └───────────────────┘   └───────────────────┘
 ```
 
 Box-and-arrow style inspired by [ASCII Diagrams](https://asciidiagrams.github.io/). Only the two authorized `pmset` writes run with elevated privileges; neither the UI nor core runs as root.
@@ -55,42 +59,37 @@ open '.build/Build/Products/Release/Faux Fan.app'
 - This does **not** install a login item or LaunchAgent. Open the app after login/reboot. The core is detached from the UI, not automatically restarted after a crash; reopening the app recovers its saved ownership. Headless errors pause automation and can be inspected by reopening the UI.
 - Before updating/rebuilding a running version, use **Stop cooling & quit** (reopen the UI first if hidden), so the next launch starts the newly bundled core. Never run an older monolithic version alongside the new core.
 
-The Swift core owns hardware detection, SMC reads, thermal policy, power writes, and the ownership journal. It uses a single event loop with power-aware kernel timers, without Foundation, AppKit, Combine, or an async runtime in its source. The UI only requests snapshots and sends commands over a bounded, versioned local Unix socket in a mode-0700 user-private directory. Both ends check the peer UID; a file lock prevents competing cores. There are no TCP ports or additional privileged permissions. Visible-menu requests renew a short lease; closing/crashing the UI cannot leave fast menu polling running indefinitely.
+The Swift core owns hardware detection, SMC reads, thermal policy, power writes, and the ownership journal. It uses Swift concurrency: an actor coordinates state, a cancellable polling task applies power-aware timing, and bounded concurrent socket handlers keep status responsive. Blocking OS calls run on dedicated Dispatch queues, never the cooperative executor. The core requires no Foundation, AppKit, or Combine. The UI only requests snapshots and sends commands over a bounded, versioned local Unix socket in a mode-0700 user-private directory. Both ends check the peer UID; a file lock prevents competing cores. There are no TCP ports or additional privileged permissions. Visible-menu requests renew a short lease; closing/crashing the UI cannot leave fast menu polling running indefinitely.
+
+The server runs at most four request handlers, with four buffered sockets and one waiting socket. Excess connections can be rejected under overload; responsiveness is not guaranteed when all handlers are stalled. Normal service resumes as stalled clients disconnect or time out. After an IPC failure, opening the menu retries connection (and starts the bundled core if needed), without adding hidden background retries or resetting a live core's automation state.
 
 The production implementation is entirely Swift:
 
 - `Core/CoolingEngine.swift`: state transitions and ownership journal; injected effects make failure cases testable without real writes.
-- `Core/CoreServer.swift` and `Core/Main.swift`: lock, socket, timers, signals, and a `posix_spawn` launcher. Swift never continues after `fork`; a fresh child detaches with `setsid` and acquires the lock before ownership recovery.
+- `Core/CoreRuntime.swift`: actor ownership, cancellable polling with timing tolerance, and serialized worker handoffs. A FIFO gate prevents reentrancy from overlapping power changes; canceling a caller never abandons an in-flight write or queued Pause. Status returns the last completed snapshot during a transition.
+- `Core/CoreServer.swift` and `Core/Main.swift`: bounded concurrent socket handlers, buffered termination signals, and a `posix_spawn` launcher. Swift never continues after `fork`; a fresh child detaches with `setsid` and acquires the lock before ownership recovery. Shutdown joins handlers before releasing hardware.
 - `FauxFan/ThermalPolicy.swift`: pure value-type policy with optional timestamps and typed decisions.
 - `FauxFan/SystemAccess.swift`: AppleSMC, hardware allowlist, strict profile parsing, and bounded subprocesses. Unsafe pointers stay at OS/ABI boundaries; SMC fields use explicit wire offsets rather than Swift struct layout.
 - `FauxFan/CoreIPC.swift`: typed commands/snapshots with explicit encoding compatible with the original 960-byte protocol-1 C record. Existing ownership preferences and sudoers permission are unchanged.
 
-For memory measurements, use `vmmap -summary <core-pid>` outside Xcode and look at **Physical footprint**, not RSS or total mapped libraries. The optimized Swift read-only core measured **1,824 KiB (~1.78 MiB)** on the local M4 Air after 45 seconds of background sensor/profile polling (peak 1,840 KiB). Its real UI adapter also passed connect/sample/hide/reconnect/stop checks. This fixture disables preference persistence and power writes; it is not a guarantee of production footprint on every OS or during transitions. Keeping the UI visible incurs its separate AppKit/Swift footprint.
+The bundled core builds in **Swift 6 language mode with complete strict-concurrency checking**, while the AppKit UI remains in Swift 5 mode. Engine values and effect closures are Sendable. The shared SMC connection and metadata have explicit locking; their low-level mutable storage uses narrowly scoped `nonisolated(unsafe)` declarations behind that lock. This OS boundary is manually synchronized rather than actor-isolated. Both targets retain macOS 13 compatibility.
 
-### Swift concurrency experiment
+### Core memory and verification
 
-`Experiments/AsyncCore.swift` is an **opt-in, read-only prototype**, not the core bundled by Xcode. It reuses the exact thermal engine and wire protocol, adding an actor, a cancellable `ContinuousClock` polling task with the existing timing tolerance, and bounded concurrent socket handlers. Blocking SMC/profile/subprocess operations execute on a serial Dispatch worker, not Swift's cooperative executor. An explicit FIFO gate prevents actor reentrancy from overlapping power-changing operations; cancellation does not abandon an in-flight write or queued Pause. Status returns the last completed snapshot while an operation is in flight.
+Swift concurrency is the production implementation, not an opt-in experiment; the synchronous server and duplicate experimental build have been removed. Run the safety suite and optional read-only memory measurement with:
 
 ```sh
 bash scripts/check.sh
-bash scripts/check-async.sh
-python3 scripts/compare-async.py  # Supported, cool Air; about 140 seconds
+python3 scripts/measure-core.py  # Supported, cool Air; about 140 seconds
 ```
 
-The async checks cover a blocked fake enable with a queued/canceled Pause, responsive status, no hidden paused polling, terminal Stop, failed restoration, daemon lifecycle, SIGTERM/SIGINT during slow initialization, and an incomplete client not blocking another connection. Signal sources are registered before engine initialization, with a bounded stream retaining startup requests and coalescing bursts. The actor and server lifecycle checks also passed locally under Thread Sanitizer. CI runs the hardware-independent checks; the memory experiment stays local. Both experiment build modes prohibit real power writes and preference persistence at compile time and require explicit fixture sockets. No running app is replaced.
+The checks cover a blocked fake enable with a queued/canceled Pause, responsive status, no hidden paused polling, terminal Stop, failed restoration, daemon lifecycle, SIGTERM/SIGINT during slow initialization, and an incomplete client not blocking another connection. Signal sources are registered before engine initialization, with a bounded stream retaining startup requests and coalescing bursts. CI runs these hardware-independent tests, including Thread Sanitizer; the memory measurement stays local. Fixture builds prohibit real power writes and preference persistence at compile time and require explicit isolated sockets.
 
-Matched optimized read-only cores on the local M4 Air / macOS 26.6.2 / Swift 6.3.3, measured outside Xcode after 45 seconds of hidden polling per pair (launch order reversed for run 2):
+For memory measurements, use `vmmap -summary <core-pid>` outside Xcode and look at **Physical footprint**, not RSS or total mapped libraries. `scripts/measure-core.py` records three optimized read-only runs after 45 seconds of hidden polling, saving raw captures under `.build/core-footprint/`.
 
-| Physical footprint (KiB, `vmmap`) | Synchronous core | Async prototype |
-| --- | ---: | ---: |
-| Run 1 | 1,808 | 2,160 |
-| Run 2 | 1,824 | 2,128 |
-| Run 3 | 1,840 | 2,144 |
-| Median | 1,824 | 2,144 |
+The migrated Swift 6 core measured **2,160 / 2,144 / 2,144 KiB**, median **2.09 MiB**, on the local M4 Air / macOS 26.6.2 / Swift 6.3.3. The real UI adapter also passed connect/sample/hide/reconnect/stop checks against its read-only fixture.
 
-The median overhead was **320 KiB (~0.31 MiB, 18%)**: about **1.78 MiB → 2.09 MiB**. Memory is not an obstacle to this approach on this machine. These measurements exclude real writes, persistent ownership recovery, sustained client load, and long-running behavior; they do not establish faster sampling or a universal RAM ceiling. Raw captures are saved in `.build/async-comparison/`.
-
-The production default remains the smaller single-event-loop implementation while the prototype is evaluated. This is a Swift 5-language-mode concurrency experiment, **not yet a Swift 6 strict-concurrency migration**: the existing mutable SMC globals and non-Sendable engine/effect closures still require explicit isolation/ownership work. The FIFO handoff is manually enforced and tested rather than fully compiler-verified. A production migration should resolve those boundaries and consolidate the experimental socket setup with the existing server instead of keeping two implementations.
+The earlier matched prototype comparison on the M4 Air measured **1.78 MiB synchronous → 2.09 MiB async**, a median increase of **320 KiB (~18%)**. That is historical prototype evidence, not a measurement of every production state. Read-only measurements exclude power writes, persistent ownership recovery, sustained client load, and long-running behavior; they do not establish faster sampling or a universal RAM ceiling. Keeping the UI visible incurs its separate AppKit/Swift footprint.
 
 ### C versus bare Swift experiment
 
