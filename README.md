@@ -67,6 +67,31 @@ The production implementation is entirely Swift:
 
 For memory measurements, use `vmmap -summary <core-pid>` outside Xcode and look at **Physical footprint**, not RSS or total mapped libraries. The optimized Swift read-only core measured **1,824 KiB (~1.78 MiB)** on the local M4 Air after 45 seconds of background sensor/profile polling (peak 1,840 KiB). Its real UI adapter also passed connect/sample/hide/reconnect/stop checks. This fixture disables preference persistence and power writes; it is not a guarantee of production footprint on every OS or during transitions. Keeping the UI visible incurs its separate AppKit/Swift footprint.
 
+### Swift concurrency experiment
+
+`Experiments/AsyncCore.swift` is an **opt-in, read-only prototype**, not the core bundled by Xcode. It reuses the exact thermal engine and wire protocol, adding an actor, a cancellable `ContinuousClock` polling task with the existing timing tolerance, and bounded concurrent socket handlers. Blocking SMC/profile/subprocess operations execute on a serial Dispatch worker, not Swift's cooperative executor. An explicit FIFO gate prevents actor reentrancy from overlapping power-changing operations; cancellation does not abandon an in-flight write or queued Pause. Status returns the last completed snapshot while an operation is in flight.
+
+```sh
+bash scripts/check.sh
+bash scripts/check-async.sh
+python3 scripts/compare-async.py  # Supported, cool Air; about 140 seconds
+```
+
+The async checks cover a blocked fake enable with a queued/canceled Pause, responsive status, no hidden paused polling, terminal Stop, failed restoration, daemon lifecycle, SIGTERM/SIGINT during slow initialization, and an incomplete client not blocking another connection. Signal sources are registered before engine initialization, with a bounded stream retaining startup requests and coalescing bursts. The actor and server lifecycle checks also passed locally under Thread Sanitizer. CI runs the hardware-independent checks; the memory experiment stays local. Both experiment build modes prohibit real power writes and preference persistence at compile time and require explicit fixture sockets. No running app is replaced.
+
+Matched optimized read-only cores on the local M4 Air / macOS 26.6.2 / Swift 6.3.3, measured outside Xcode after 45 seconds of hidden polling per pair (launch order reversed for run 2):
+
+| Physical footprint (KiB, `vmmap`) | Synchronous core | Async prototype |
+| --- | ---: | ---: |
+| Run 1 | 1,808 | 2,160 |
+| Run 2 | 1,824 | 2,128 |
+| Run 3 | 1,840 | 2,144 |
+| Median | 1,824 | 2,144 |
+
+The median overhead was **320 KiB (~0.31 MiB, 18%)**: about **1.78 MiB → 2.09 MiB**. Memory is not an obstacle to this approach on this machine. These measurements exclude real writes, persistent ownership recovery, sustained client load, and long-running behavior; they do not establish faster sampling or a universal RAM ceiling. Raw captures are saved in `.build/async-comparison/`.
+
+The production default remains the smaller single-event-loop implementation while the prototype is evaluated. This is a Swift 5-language-mode concurrency experiment, **not yet a Swift 6 strict-concurrency migration**: the existing mutable SMC globals and non-Sendable engine/effect closures still require explicit isolation/ownership work. The FIFO handoff is manually enforced and tested rather than fully compiler-verified. A production migration should resolve those boundaries and consolidate the experimental socket setup with the existing server instead of keeping two implementations.
+
 ### C versus bare Swift experiment
 
 Run `python3 scripts/compare-memory.py` on a supported Air with a full Git clone (about three minutes). This preserves the **original pre-rewrite experiment**, extracting its historical C readers from Git into `.build`, not into the production build. It builds matched C and ordinary Swift sampling fixtures outside Xcode, not replacement production cores. Swift uses a struct, arrays, an optional maximum, and a lazy collection operation, importing Darwin rather than Foundation/AppKit. Both link the same historical C hardware/profile reader objects and CoreFoundation/IOKit. C uses `-Os`; Swift uses `-Osize -whole-module-optimization`; both target arm64/macOS 13.

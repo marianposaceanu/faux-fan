@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Hardware-independent lifecycle checks for the CORE_TESTING Swift core."""
 import os
+import select
 import signal
 import socket
 import struct
@@ -56,6 +57,10 @@ def main():
             assert first[6] == 1 and len(first) == SIZE
             abandoned = socket.socket(socket.AF_UNIX); abandoned.connect(path); abandoned.sendall(b"\x01"); abandoned.close()
             slow = socket.socket(socket.AF_UNIX); slow.connect(path); slow.sendall(b"\x01\0")
+            if "--concurrent" in sys.argv:
+                start = time.monotonic()
+                assert request(path, STATUS)[6] == 1
+                assert time.monotonic() - start < .5, "slow client blocked independent status request"
             time.sleep(1.1); slow.close()
             assert request(path, STATUS)[6] == 1
             duplicate = subprocess.run([binary, path], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -63,6 +68,18 @@ def main():
             assert request(path, STOP)[11] == 1
             assert core.wait(timeout=3) == 0
             assert not os.path.exists(path)
+
+            if "--concurrent" in sys.argv:
+                for termination in (signal.SIGTERM, signal.SIGINT):
+                    starting = subprocess.Popen(
+                        [binary, path], stderr=subprocess.PIPE,
+                        env={**os.environ, "FF_TEST_SLOW_START": "1"})
+                    processes.append(starting)
+                    assert select.select([starting.stderr], [], [], 3)[0], "startup fixture not ready"
+                    assert starting.stderr.readline() == b"initializing\n"
+                    starting.send_signal(termination)
+                    assert starting.wait(timeout=4) == 0, "startup signal did not stop gracefully"
+                    assert not os.path.exists(path)
 
             launcher = subprocess.run([binary, path, "--daemon"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
             assert launcher.returncode == 0
