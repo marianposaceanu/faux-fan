@@ -1,0 +1,100 @@
+import AppKit
+import Combine
+
+@main
+struct FauxFanApp {
+    @MainActor static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        withExtendedLifetime(delegate) { app.run() }
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var statusItem: NSStatusItem!
+    private var statusMenu: StatusMenu!
+    private var monitor: Monitor!
+    private var powerObservation: AnyCancellable?
+    private var leavingCoreRunning = false
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Prevent two running copies from competing over the global setting.
+        if let identifier = Bundle.main.bundleIdentifier,
+           NSRunningApplication.runningApplications(withBundleIdentifier: identifier).count > 1 {
+            NSApp.terminate(nil)
+            return
+        }
+        let arguments = CommandLine.arguments
+        let state = arguments.firstIndex(of: "--preview-state").flatMap {
+            arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil
+        }
+        monitor = Monitor(preview: state != nil)
+        if let state {
+            // Native menu fixtures, with no preferences or power-setting writes.
+            monitor.enabled = state == "cooling"
+            monitor.ownsLowPower = state == "cooling"
+            monitor.settings = PowerSettings(battery: monitor.ownsLowPower, charger: monitor.ownsLowPower)
+            monitor.sample = TemperatureSample(values: state == "unavailable" ? [:] : ["Tp01": state == "cooling" ? 74 : 48, "Te05": state == "cooling" ? 68 : 44])
+            if state == "unavailable" { monitor.error = "CPU sensors are unavailable. No automatic power changes will be made until valid readings return." }
+        }
+        statusItem = NSStatusBar.system.statusItem(withLength: 18)
+        updatePowerIcon()
+        powerObservation = NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updatePowerIcon() }
+        statusItem.button?.toolTip = "Faux Fan · CPU temperature & automatic cooling"
+        statusItem.button?.setAccessibilityLabel("Faux Fan")
+        statusMenu = StatusMenu(monitor: monitor) { [weak self] in self?.hideInterface() }
+        // NSStatusItem, not a manually positioned popover, anchors the native menu.
+        statusItem.menu = statusMenu.menu
+        monitor.start()
+    }
+
+    private func updatePowerIcon() {
+        statusItem.button?.image = StatusMenu.icon(lowPowerActive: monitor.lowPowerActive)
+    }
+
+    private func hideInterface() {
+        let alert = NSAlert()
+        alert.messageText = "Keep Faux Fan running without the icon?"
+        alert.informativeText = "The lightweight background core will keep your current cooling setting. This menu and its UI process will close. Open Faux Fan again from Finder or Spotlight to show the icon and settings. This does not add a login item."
+        alert.addButton(withTitle: "Hide icon")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        Task {
+            if await monitor.hideInterface() {
+                leavingCoreRunning = true
+                NSApp.terminate(nil)
+            } else {
+                let error = NSAlert()
+                error.messageText = "Could not detach from the core"
+                error.informativeText = monitor.error ?? "Wait for the current operation to finish, then try again."
+                error.runModal()
+            }
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if monitor?.connected == false { monitor.start() }
+        statusItem?.button?.performClick(nil)
+        return false
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let monitor, !monitor.preview, !leavingCoreRunning else { return .terminateNow }
+        Task {
+            let ready = await monitor.prepareToQuit()
+            if !ready {
+                let alert = NSAlert()
+                alert.messageText = "Faux Fan is still running"
+                alert.informativeText = monitor.error ?? "Wait for the current operation to finish, then try quitting again."
+                alert.runModal()
+            }
+            sender.reply(toApplicationShouldTerminate: ready)
+        }
+        return .terminateLater
+    }
+}

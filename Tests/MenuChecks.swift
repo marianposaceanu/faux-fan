@@ -1,0 +1,95 @@
+import AppKit
+
+@main
+struct MenuChecks {
+    @MainActor static func main() {
+        _ = NSApplication.shared
+        let model = Monitor(preview: true)
+        model.sample = TemperatureSample(values: ["Tp01": 48, "Te05": 44])
+        model.settings = PowerSettings(battery: false, charger: false)
+        var hideRequests = 0
+        let controller = StatusMenu(monitor: model) { hideRequests += 1 }
+        let menu = controller.menu
+        controller.menuWillOpen(menu)
+        let originalTitles = menu.items.map(\.title)
+        let originalEnabled = menu.items.map(\.isEnabled)
+        var failures = 0
+        var checks = 0
+        func expect(_ condition: Bool, _ message: String) {
+            checks += 1
+            if !condition { print("FAIL: \(message)"); failures += 1 }
+        }
+        func drain() { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+
+        let normalIcon = StatusMenu.icon(lowPowerActive: false)
+        let coolingIcon = StatusMenu.icon(lowPowerActive: true)
+        expect(menu.item(withTitle: "Show menu-bar icon")?.state == .on, "Visible UI exposes a checked icon setting")
+        expect(menu.item(withTitle: "Stop cooling & quit")?.keyEquivalent == "q", "Quit explicitly stops the core")
+        if let visibility = menu.item(withTitle: "Show menu-bar icon") {
+            menu.performActionForItem(at: menu.index(of: visibility))
+        }
+        expect(hideRequests == 1 && !model.enabled, "Hide routes to UI lifecycle, not thermal controls")
+        expect(normalIcon.isTemplate, "Normal mode uses native monochrome rendering")
+        expect(!coolingIcon.isTemplate, "Low Power Mode preserves the orange image color")
+        expect(normalIcon.size == coolingIcon.size, "Power mode changes do not change icon spacing")
+        expect(model.menuVisible && model.nextPollInterval == 5, "Menu opening selects live cadence")
+        expect(model.pollTolerance == 0.3, "Visible menu keeps a small timer tolerance")
+        model.busy = true
+        drain()
+        expect(menu.items.map(\.title) == originalTitles, "Polling must not flash an Updating status")
+        expect(menu.items.map(\.isEnabled) == originalEnabled, "Polling must not flash disabled actions")
+        model.sample = TemperatureSample(values: ["Tp01": 52, "Te05": 46])
+        drain()
+        expect(menu.items.map(\.title) == originalTitles, "Do not publish partial poll results")
+        model.busy = false
+        drain()
+        expect(menu.item(withTitle: "CPU temperature: 52.0°C") != nil, "Completed readings stay live")
+        expect(menu.item(withTitle: "CPU average: 49.0°C") != nil, "Average updates in the same snapshot")
+        expect(menu.item(withTitle: "Monitoring only") != nil, "Status remains stable")
+
+        var changes = 0
+        let observer = NotificationCenter.default.addObserver(forName: NSMenu.didChangeItemNotification, object: menu, queue: nil) { _ in changes += 1 }
+        model.busy = true
+        drain()
+        model.sample = TemperatureSample(values: ["Tp01": 52, "Te05": 46])
+        model.busy = false
+        drain()
+        expect(changes == 0, "An unchanged poll must not invalidate native menu items (got \(changes))")
+        NotificationCenter.default.removeObserver(observer)
+
+        model.busy = true
+        model.enabled = true
+        model.ownsLowPower = true
+        model.settings = PowerSettings(battery: true, charger: true)
+        model.busy = false
+        drain()
+        expect(menu.item(withTitle: "Cooling down") != nil, "Real cooling transitions remain visible")
+        expect(menu.item(withTitle: "Pause automation & restore")?.state == .on, "Automation action reflects completed transition")
+        controller.menuDidClose(menu)
+        expect(!model.menuVisible && model.nextPollInterval == 40, "Closing menu backs off owned cooling checks")
+        expect(model.pollTolerance == 4, "Slow cooling allows four seconds of wakeup coalescing")
+        let closedTitles = menu.items.map(\.title)
+        model.sample = TemperatureSample(values: [:])
+        drain()
+        expect(menu.items.map(\.title) == closedTitles, "Closed menus do no refresh work")
+        controller.menuWillOpen(menu)
+        expect(menu.item(withTitle: "CPU temperature: Unavailable") != nil, "Opening reads latest state")
+        model.enabled = false
+        model.ownsLowPower = false
+        controller.menuDidClose(menu)
+        expect(model.nextPollInterval == nil, "Hidden, paused monitoring does no polling")
+        model.enabled = true
+        model.settings = PowerSettings(battery: false, charger: false)
+        model.sample = TemperatureSample(values: ["Tp01": 50])
+        expect(model.nextPollInterval == 10 && model.pollTolerance == 1, "Hidden cool monitoring permits one second of coalescing")
+        model.sample = TemperatureSample(values: ["Tp01": 78])
+        expect(model.nextPollInterval == 2 && model.pollTolerance == 0.3, "Near-threshold checks retain tight timing")
+        model.ownsLowPower = true
+        model.settings = PowerSettings(battery: true, charger: true)
+        model.sample = TemperatureSample(values: ["Tp01": 65])
+        model.policy.didEnable(at: ProcessInfo.processInfo.systemUptime - 80)
+        expect(model.nextPollInterval == 2 && model.pollTolerance == 0.3, "Continuous recovery checks retain tight timing")
+        print(failures == 0 ? "Passed \(checks) native menu checks. No power settings changed." : "\(failures) native menu checks failed.")
+        exit(failures == 0 ? 0 : 1)
+    }
+}
