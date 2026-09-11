@@ -55,7 +55,7 @@ open '.build/Build/Products/Release/Faux Fan.app'
 
 - Uncheck **Show menu-bar icon**, then confirm **Hide icon**. The Swift/AppKit process exits completely; the core keeps the current automation setting and any owned cooling cycle. Hiding does not enable automation if it was paused.
 - Open **Faux Fan** again from Finder or Spotlight to show the icon and reconnect to the same core. Opening the UI does not reset its thermal policy.
-- **Stop cooling & quit** disables automation, restores only app-owned, still-matching Low Power Mode, and stops both processes. A failed restore refuses to stop and displays the error.
+- **Stop cooling & quit** disables automation, restores only app-owned, still-matching Low Power Mode, and stops both processes. A failed restore refuses to stop and displays the error. If the core cannot be reached at all, quitting is confirmed explicitly: **Cancel** keeps the UI running so you can reconnect, and **Quit anyway** closes only the UI, warning that the core may still be running and that Low Power Mode, if it was cooling, must be turned off in System Settings → Battery.
 - This does **not** install a login item or LaunchAgent. Open the app after login/reboot. The core is detached from the UI, not automatically restarted after a crash; reopening the app recovers its saved ownership. Headless errors pause automation and can be inspected by reopening the UI.
 - Before updating/rebuilding a running version, use **Stop cooling & quit** (reopen the UI first if hidden), so the next launch starts the newly bundled core. Never run an older monolithic version alongside the new core.
 

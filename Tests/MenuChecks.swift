@@ -89,6 +89,32 @@ struct MenuChecks {
         model.sample = TemperatureSample(values: ["Tp01": 65])
         model.policy.didEnable(at: ProcessInfo.processInfo.systemUptime - 80)
         expect(model.nextPollInterval == 2 && model.pollTolerance == 0.3, "Continuous recovery checks retain tight timing")
+
+        // Quit confirmation: a reachable core that refuses still blocks the quit; an
+        // unreachable one offers an escape hatch that only an explicit click takes.
+        expect(QuitDecision.make(ready: true, connected: true) == .quit, "A confirmed stop quits")
+        expect(QuitDecision.make(ready: false, connected: true) == .blocked, "A reachable refusal keeps refusing to quit")
+        expect(QuitDecision.make(ready: false, connected: false) == .unreachable, "A failed IPC offers the escape hatch")
+        let blocked = QuitAlert.blocked(error: "Restore failed: pmset exited 1")
+        expect(blocked.buttons.count == 1 && blocked.informativeText == "Restore failed: pmset exited 1",
+               "The core's own reason is shown verbatim, with no quit-anyway option")
+        let outage = QuitAlert.unreachable(error: "Cannot connect to the Faux Fan core.")
+        expect(outage.buttons.map(\.title) == ["Cancel", "Quit anyway"], "Cancel precedes the destructive choice")
+        expect(outage.buttons.first?.keyEquivalent == "\u{1b}", "Escape dismisses the outage alert safely")
+        expect(outage.buttons.allSatisfy { $0.keyEquivalent != "\r" },
+               "No keystroke may quit while the core is unreachable")
+        expect(!QuitAlert.quitsAnyway(.alertFirstButtonReturn), "Cancel keeps the app running")
+        expect(QuitAlert.quitsAnyway(.alertSecondButtonReturn), "Quit anyway terminates")
+        expect(!QuitAlert.quitsAnyway(.alertThirdButtonReturn) && !QuitAlert.quitsAnyway(.abort),
+               "Any other dismissal is treated as Cancel")
+        expect(outage.informativeText.contains("Cannot connect to the Faux Fan core."),
+               "The IPC failure is reported, not hidden")
+        expect(outage.informativeText.contains("cannot stop the core or restore power settings"),
+               "The alert must not imply a restoration happened")
+        expect(outage.informativeText.contains("Low Power Mode may still be on")
+               && outage.informativeText.contains("System Settings → Battery"),
+               "Recovery guidance names the setting and where to change it")
+
         print(failures == 0 ? "Passed \(checks) native menu checks. No power settings changed." : "\(failures) native menu checks failed.")
         exit(failures == 0 ? 0 : 1)
     }

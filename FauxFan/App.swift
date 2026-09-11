@@ -86,14 +86,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let monitor, !monitor.preview, !leavingCoreRunning else { return .terminateNow }
         Task {
+            let wasBusy = monitor.busy
             let ready = await monitor.prepareToQuit()
-            if !ready {
-                let alert = NSAlert()
-                alert.messageText = "Faux Fan is still running"
-                alert.informativeText = monitor.error ?? "Wait for the current operation to finish, then try quitting again."
-                alert.runModal()
+            // A skipped request during reconnect is not evidence of an IPC failure.
+            let decision: QuitDecision = wasBusy ? .blocked : QuitDecision.make(ready: ready, connected: monitor.connected)
+            switch decision {
+            case .quit:
+                sender.reply(toApplicationShouldTerminate: true)
+            case .blocked:
+                // The core is reachable and reported why it will not stop: keep refusing.
+                NSApp.activate(ignoringOtherApps: true)
+                QuitAlert.blocked(error: monitor.error).runModal()
+                sender.reply(toApplicationShouldTerminate: false)
+            case .unreachable:
+                // No IPC, so no recovery path inside this accessory app. Ask explicitly.
+                NSApp.activate(ignoringOtherApps: true)
+                let response = QuitAlert.unreachable(error: monitor.error).runModal()
+                sender.reply(toApplicationShouldTerminate: QuitAlert.quitsAnyway(response))
             }
-            sender.reply(toApplicationShouldTerminate: ready)
         }
         return .terminateLater
     }

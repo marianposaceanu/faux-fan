@@ -145,7 +145,11 @@ struct CoolingEngine: Sendable {
             state.owns = false
             state.enabled = false
             policy = ThermalPolicy()
-            state.error = "Power settings changed outside Faux Fan. Automation paused to respect your choice."
+            // A failed privileged write leaves ownership recorded with the setting off,
+            // which looks exactly like a user change. Never overwrite the real cause.
+            if state.error.isEmpty {
+                state.error = "Power settings changed outside Faux Fan. Automation paused to respect your choice."
+            }
             save()
             return
         }

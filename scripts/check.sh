@@ -46,16 +46,18 @@ xcrun swiftc "${legacy[@]}" -D CORE_READ_ONLY "${shared[@]}" Tests/CoreProbe.swi
 xcrun swiftc "${legacy[@]}" -D CORE_READ_ONLY "${shared[@]}" "${ui[@]}" Tests/Checks.swift -o .build/checks/checks
 .build/checks/checks "$@"
 xcrun swiftc "${legacy[@]}" -D CORE_READ_ONLY "${shared[@]}" "${ui[@]}" \
-  FauxFan/CoreClient.swift FauxFan/Monitor.swift FauxFan/StatusMenu.swift Tests/MenuChecks.swift -o .build/checks/menu-checks
+  FauxFan/CoreClient.swift FauxFan/Monitor.swift FauxFan/StatusMenu.swift FauxFan/QuitFlow.swift \
+  Tests/MenuChecks.swift -o .build/checks/menu-checks
 .build/checks/menu-checks
 
 if [[ "${1:-}" == --sensors ]]; then
   xcrun swiftc "${legacy[@]}" -D CORE_READ_ONLY "${shared[@]}" "${ui[@]}" \
-    FauxFan/CoreClient.swift FauxFan/Monitor.swift Tests/CoreClientChecks.swift -o .build/checks/client-checks
+    FauxFan/CoreClient.swift FauxFan/Monitor.swift FauxFan/QuitFlow.swift \
+    Tests/CoreClientChecks.swift -o .build/checks/client-checks
   directory="$(mktemp -d /tmp/ff-client.XXXXXX)"
   .build/checks/read-only-core "$directory/core.sock" &
   core_pid=$!
-  trap '.build/checks/core-probe "$directory/core.sock" 6 >/dev/null 2>&1 || true; wait "$core_pid" || true; rm -f "$directory/core.sock.lock"; rmdir "$directory"' EXIT
+  trap 'mv -f "$directory/core.sock.offline" "$directory/core.sock" 2>/dev/null || true; .build/checks/core-probe "$directory/core.sock" 6 >/dev/null 2>&1 || kill "$core_pid" 2>/dev/null || true; wait "$core_pid" || true; rm -f "$directory/core.sock" "$directory/core.sock.lock"; rmdir "$directory"' EXIT
   for _ in {1..100}; do
     [[ ! -S "$directory/core.sock" ]] || break
     sleep 0.05

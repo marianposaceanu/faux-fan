@@ -79,6 +79,41 @@ private func safetyChecks() {
             && engine.state.error.contains("outside Faux Fan"),
         "mixed external profile was not preserved")
 
+    // A failed privileged write leaves ownership journaled with the setting off.
+    // The next poll must reconcile that ownership without relabelling the cause.
+    fake = Fake()
+    engine = fake.engine()
+    engine.command(.enable)
+    fake.writeError = CoreFailure("sudo: a password is required")
+    fake.temperature = 90
+    fake.now += 1
+    fake.wall += 1
+    engine.sample(freshDetails: false)
+    expect(
+        engine.state.owns && !engine.state.enabled && !engine.state.battery && !engine.state.charger
+            && engine.state.error == "sudo: a password is required",
+        "failed enable write did not record its own cause")
+    fake.now += 2
+    fake.wall += 2
+    engine.sample(freshDetails: true)
+    expect(
+        !engine.state.owns && !engine.state.enabled && fake.writes == [true],
+        "next poll did not reconcile ownership after a failed write")
+    expect(
+        engine.state.error == "sudo: a password is required",
+        "authorization failure was relabelled as an external change: \(engine.state.error)")
+
+    // A genuine external change, with no pending failure, still gets its diagnostic.
+    fake = Fake()
+    fake.power = CorePower(battery: true, charger: true)
+    engine = fake.engine(saved: (true, true))
+    fake.power = CorePower(battery: false, charger: false)
+    engine.sample(freshDetails: true)
+    expect(
+        !engine.state.owns && !engine.state.enabled && fake.writes.isEmpty
+            && engine.state.error.contains("outside Faux Fan"),
+        "external change lost its diagnostic")
+
     fake = Fake()
     fake.power = CorePower(battery: true, charger: true)
     engine = fake.engine(saved: (true, true))

@@ -42,8 +42,32 @@ enum CoreClientChecks {
         }
         precondition(monitor.connected && monitor.error == nil, "opening the menu did not reconnect after IPC failure")
         precondition(monitor.enabled == reconnected.enabled && monitor.ownsLowPower == reconnected.owns)
+        // A reachable core that cannot act yet must keep refusing to quit.
+        monitor.busy = true
+        let busyReady = await monitor.prepareToQuit()
+        monitor.busy = false
+        precondition(
+            !busyReady && QuitDecision.make(ready: busyReady, connected: monitor.connected) == .blocked,
+            "a reachable core stopped refusing the quit")
+
+        // Quit during an outage: the fixture core is untouched and still running, so
+        // the UI cannot claim a restoration and must offer the explicit escape hatch.
+        monitor.setMenuVisible(false)
+        try FileManager.default.moveItem(atPath: path, toPath: unavailable)
+        let outageReady = await monitor.prepareToQuit()
+        let outageDecision = QuitDecision.make(ready: outageReady, connected: monitor.connected)
+        try FileManager.default.moveItem(atPath: unavailable, toPath: path)
+        precondition(!outageReady && outageDecision == .unreachable, "an unreachable core did not offer Quit anyway")
+        precondition(!QuitAlert.quitsAnyway(.alertFirstButtonReturn), "the default quit answer must be Cancel")
+
+        monitor.setMenuVisible(true)
+        for _ in 0..<100 {
+            if !monitor.busy { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        precondition(monitor.connected, "the monitor did not reconnect after the quit-path outage")
         let stopped = await monitor.prepareToQuit()
-        precondition(stopped)
-        print("CoreClientChecks: connected, sampled, hidden, recovered on menu open after IPC failure, and stopped read-only core")
+        precondition(stopped && QuitDecision.make(ready: stopped, connected: monitor.connected) == .quit)
+        print("CoreClientChecks: connected, sampled, hidden, recovered on menu open after IPC failure, distinguished an unreachable quit from a refused one, and stopped read-only core")
     }
 }
