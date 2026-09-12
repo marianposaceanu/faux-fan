@@ -3,6 +3,9 @@ import Darwin
 enum CoreCommand: UInt32 {
     case status = 1
     case visible, hidden, enable, pause, stop
+    /// Re-read the settings file. Explicit, so neither the core nor the UI needs
+    /// a file watcher or a polling loop for a file that changes almost never.
+    case reloadConfig
 }
 
 /// In-memory Swift values are never sent directly: their layout is not a stable ABI.
@@ -13,10 +16,31 @@ struct CoreSnapshot {
     var values = [Double](repeating: .nan, count: 20)
     var interval = 0.0, hold = 120.0
     var error = ""
+    /// The settings the core is actually running, not what the file says. The core
+    /// is the authority; the UI and CLI only display what it reports.
+    var settings = ThermalSettings.defaults
+    /// A configured minimum hold that has not been applied yet because it would
+    /// have shortened the cooling cycle in flight. Zero when nothing is pending.
+    var pendingHold = 0.0
+    var configPresent = false
+    var configNotice = ""
 
-    // Protocol 1 preserves the original arm64 C record, including padding. This
-    // lets an already-running UI/core finish safely across the language migration.
-    static let byteCount = 960
+    /// Protocol 1 preserved the original arm64 C record, including padding.
+    /// Protocol 2 keeps every one of those offsets and appends the effective
+    /// settings, so the mismatch diagnostics below stay precise in both directions.
+    static let protocolVersion: UInt32 = 2
+    static let byteCount = 1512
+    static func byteCount(forVersion version: UInt32) -> Int? {
+        switch version {
+        case 1: return 960
+        case 2: return 1512
+        default: return nil
+        }
+    }
+    static let mismatchMessage =
+        "Reopen a matching version of Faux Fan. Choose ‘Stop cooling & quit’ in the older app "
+        + "(or run its ‘faux-fan-core stop’) before starting the updated one."
+
     func encoded() -> [UInt8] {
         var bytes = [UInt8](repeating: 0, count: Self.byteCount)
         func store<T>(_ value: T, at offset: Int) {
@@ -26,7 +50,7 @@ struct CoreSnapshot {
             let utf8 = value.utf8.prefix(capacity - 1)
             bytes.replaceSubrange(offset..<(offset + utf8.count), with: utf8)
         }
-        store(UInt32(1).littleEndian, at: 0)
+        store(Self.protocolVersion.littleEndian, at: 0)
         for (index, flag) in [enabled, owns, supported, profilesValid, battery, charger, active, stopped].enumerated() {
             bytes[4 + index] = flag ? 1 : 0
         }
@@ -39,19 +63,26 @@ struct CoreSnapshot {
         store(interval.bitPattern.littleEndian, at: 432)
         store(hold.bitPattern.littleEndian, at: 440)
         text(error, at: 448, capacity: 512)
+        store(settings.startCelsius.bitPattern.littleEndian, at: 960)
+        store(settings.recoveryCelsius.bitPattern.littleEndian, at: 968)
+        store(settings.minimumHoldSeconds.bitPattern.littleEndian, at: 976)
+        store(pendingHold.bitPattern.littleEndian, at: 984)
+        bytes[992] = configPresent ? 1 : 0
+        text(configNotice, at: 996, capacity: 512)
         return bytes
     }
 
     init() {}
     init(bytes: [UInt8]) throws {
-        guard bytes.count == Self.byteCount else { throw CoreFailure("Incomplete core snapshot.") }
         func number<T: FixedWidthInteger>(_ offset: Int, _: T.Type) -> T {
             bytes.withUnsafeBytes { T(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: T.self)) }
         }
         func text(_ offset: Int, _ count: Int) -> String {
             String(decoding: bytes[offset..<(offset + count)].prefix(while: { $0 != 0 }), as: UTF8.self)
         }
-        guard number(0, UInt32.self) == 1 else { throw CoreFailure("Reopen a matching version of Faux Fan.") }
+        guard bytes.count >= 4 else { throw CoreFailure("Incomplete core snapshot.") }
+        guard number(0, UInt32.self) == Self.protocolVersion else { throw CoreFailure(Self.mismatchMessage) }
+        guard bytes.count == Self.byteCount else { throw CoreFailure("Incomplete core snapshot.") }
         enabled = bytes[4] != 0
         owns = bytes[5] != 0
         supported = bytes[6] != 0
@@ -67,6 +98,12 @@ struct CoreSnapshot {
         interval = Double(bitPattern: number(432, UInt64.self))
         hold = Double(bitPattern: number(440, UInt64.self))
         error = text(448, 512)
+        settings.startCelsius = Double(bitPattern: number(960, UInt64.self))
+        settings.recoveryCelsius = Double(bitPattern: number(968, UInt64.self))
+        settings.minimumHoldSeconds = Double(bitPattern: number(976, UInt64.self))
+        pendingHold = Double(bitPattern: number(984, UInt64.self))
+        configPresent = bytes[992] != 0
+        configNotice = text(996, 512)
     }
 }
 
@@ -131,6 +168,9 @@ enum CoreIPC {
         }
     }
 
+    static let unreachableMessage =
+        "Cannot connect to the Faux Fan core. Reopen the app to reconnect; power settings were not changed by the UI."
+
     static func request(_ command: CoreCommand, path: String? = nil) throws -> CoreSnapshot {
         var address = try address(path ?? socketPath())
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -138,20 +178,39 @@ enum CoreIPC {
         defer { close(fd) }
         _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
         options(fd)
+        var reason: Int32 = 0
         let connected = withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0
+                guard connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0 else {
+                    reason = errno
+                    return false
+                }
+                return true
             }
         }
-        var request = withUnsafeBytes(of: command.rawValue.littleEndian) { Array($0) }
-        var response = [UInt8](repeating: 0, count: CoreSnapshot.byteCount)
-        guard connected, sameUser(fd), transfer(fd, bytes: &request, writing: true),
-            transfer(fd, bytes: &response, writing: false)
-        else {
+        guard connected else {
+            // Only these two prove there is nothing on the other end: no socket
+            // file at all, or one left behind by a core that is gone. Anything
+            // else — a permission problem, an exhausted resource — is a failure,
+            // because a core may well be running and answering the UI.
             throw CoreFailure(
-                "Cannot connect to the Faux Fan core. Reopen the app to reconnect; power settings were not changed by the UI."
-            )
+                unreachableMessage, kind: reason == ENOENT || reason == ECONNREFUSED ? .noListener : .failure)
         }
-        return try CoreSnapshot(bytes: response)
+        var request = withUnsafeBytes(of: command.rawValue.littleEndian) { Array($0) }
+        // The length header is read first so a core speaking a different protocol
+        // produces the version diagnostic instead of a receive timeout.
+        var header = [UInt8](repeating: 0, count: 4)
+        // A connected peer that then times out or answers short is ambiguous, so
+        // it stays a plain failure: the core may still be running and cooling.
+        guard sameUser(fd), transfer(fd, bytes: &request, writing: true),
+            transfer(fd, bytes: &header, writing: false)
+        else { throw CoreFailure(unreachableMessage) }
+        let version = header.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self)) }
+        guard let size = CoreSnapshot.byteCount(forVersion: version) else {
+            throw CoreFailure(CoreSnapshot.mismatchMessage)
+        }
+        var body = [UInt8](repeating: 0, count: size - 4)
+        guard transfer(fd, bytes: &body, writing: false) else { throw CoreFailure(unreachableMessage) }
+        return try CoreSnapshot(bytes: header + body)
     }
 }

@@ -12,6 +12,9 @@ struct CoreEnvironment: Sendable {
     var writePower: @Sendable (Bool) throws -> Void = { try CorePower.set(enabled: $0) }
     var activePower: @Sendable (CorePower) -> Bool = { $0.active }
     var save: @Sendable (Bool, Bool) -> Bool = OwnershipJournal.save
+    /// Reading the settings file is ordinary blocking file I/O, so it runs on the
+    /// same serial worker as every other effect, never on the cooperative executor.
+    var loadConfig: @Sendable () -> CoreConfig.Loaded = { CoreConfig.load() }
 }
 
 enum OwnershipJournal {
@@ -47,6 +50,9 @@ enum OwnershipJournal {
 struct CoolingEngine: Sendable {
     private(set) var state = CoreSnapshot()
     private var policy = ThermalPolicy()
+    /// The configuration the engine is running. Retained when a later read finds
+    /// the file unreadable, so a bad hand edit never reverts a running policy.
+    private var configured = ThermalSettings.defaults
     private let environment: CoreEnvironment
     private(set) var visibleUntil = 0.0
     var nextSample = 0.0
@@ -64,6 +70,7 @@ struct CoolingEngine: Sendable {
         state.keys = hardware.keys
         state.enabled = state.supported && saved.enabled
         state.owns = state.supported && saved.owns
+        reloadConfig()
         if state.owns { policy.didEnable(at: now) }
         if state.enabled || state.owns { sample(freshDetails: true) }
         cadence()
@@ -84,7 +91,23 @@ struct CoolingEngine: Sendable {
         save()  // Keep ownership journaled even if the write or restore failed.
     }
 
+    /// Re-reads the settings file and applies whatever is safe to apply now.
+    /// An unreadable or invalid file produces a notice and keeps the settings
+    /// already in use; it never pauses automation or guesses at ownership.
+    /// Returns whether new settings were actually adopted.
+    @discardableResult mutating func reloadConfig() -> Bool {
+        let loaded = environment.loadConfig()
+        state.configPresent = loaded.present
+        state.configNotice = loaded.notice
+        guard let settings = loaded.settings else { return false }
+        configured = settings
+        policy.apply(settings, ownsLowPower: state.owns)
+        return true
+    }
+
     mutating func cadence() {
+        state.settings = policy.settings
+        state.pendingHold = policy.stagedHold ?? 0
         state.interval =
             state.supported && (visible || state.enabled || state.owns)
             ? policy.interval(
@@ -144,7 +167,7 @@ struct CoolingEngine: Sendable {
         if state.owns && !(state.battery && state.charger) {
             state.owns = false
             state.enabled = false
-            policy = ThermalPolicy()
+            policy = ThermalPolicy(settings: configured)
             // A failed privileged write leaves ownership recorded with the setting off,
             // which looks exactly like a user change. Never overwrite the real cause.
             if state.error.isEmpty {
@@ -190,7 +213,7 @@ struct CoolingEngine: Sendable {
                 return
             }
             state.error = ""
-            policy = ThermalPolicy()
+            policy = ThermalPolicy(settings: configured)
             if state.owns { policy.didEnable(at: now) }
             state.enabled = true
             save()
@@ -200,8 +223,13 @@ struct CoolingEngine: Sendable {
             state.enabled = false
             if save() && restore() { state.stopped = request == .stop }
             nextSample = 0
+        case .reloadConfig:
+            // New thresholds change the polling cadence, so an accepted reload
+            // must reschedule: otherwise a lowered start-celsius would wait out
+            // the deadline the previous, slower cadence had already committed to.
+            if reloadConfig() { nextSample = 0 }
         case nil:
-            state.error = "Unknown core command. Reopen a matching version of Faux Fan."
+            state.error = "Unknown core command. " + CoreSnapshot.mismatchMessage
         }
         cadence()
     }

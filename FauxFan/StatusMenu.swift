@@ -23,6 +23,12 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private let visibility = NSMenuItem()
     private let quit = NSMenuItem()
     private let sensors = NSMenu(title: "CPU sensors")
+    // Rebuilt from the core's effective settings on every refresh; a configured
+    // core must never be described by the compiled defaults.
+    private let policyArm = NSMenuItem()
+    private let policyImmediate = NSMenuItem()
+    private let policyRecover = NSMenuItem()
+    private let policyHold = NSMenuItem()
     private let onHide: () -> Void
 
     init(monitor: Monitor, onHide: @escaping () -> Void = {}) {
@@ -43,10 +49,11 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.addItem(sensorItem)
         let policy = NSMenuItem(title: "Cooling policy", action: nil, keyEquivalent: "")
         let details = NSMenu()
-        details.addItem(info("Enable: above 80°C for 6 seconds"))
-        details.addItem(info("At 90°C: enable immediately"))
-        details.addItem(info("Recover: below 70°C for 45 seconds"))
-        details.addItem(info("Minimum hold: 2 minutes; up to 10 on rebound"))
+        details.autoenablesItems = false
+        for item in [policyArm, policyImmediate, policyRecover, policyHold] {
+            item.isEnabled = false
+            details.addItem(item)
+        }
         policy.submenu = details
         menu.addItem(policy)
         menu.addItem(.separator())
@@ -106,6 +113,11 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     }
 
     private func refresh() {
+        let thermal = monitor.thermalSettings
+        set(policyArm, \.title, "Enable: above \(ThermalSettings.number(thermal.startCelsius))°C for \(ThermalSettings.number(ThermalSettings.armingWindow)) seconds")
+        set(policyImmediate, \.title, "At \(ThermalSettings.number(ThermalSettings.immediateCelsius))°C: enable immediately")
+        set(policyRecover, \.title, "Recover: below \(ThermalSettings.number(thermal.recoveryCelsius))°C for \(ThermalSettings.number(ThermalSettings.recoveryWindow)) seconds")
+        set(policyHold, \.title, holdSummary(thermal))
         set(temperature, \.title, "CPU temperature: " + (monitor.sample.hottest.map { String(format: "%.1f°C", $0) } ?? "Unavailable"))
         set(average, \.title, "CPU average: " + (monitor.sample.average.map { String(format: "%.1f°C", $0) } ?? "Unavailable"))
         set(status, \.title, monitor.status)
@@ -114,7 +126,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             "Battery: \($0.battery ? "Low" : "Normal") · Charger: \($0.charger ? "Low" : "Normal")"
         } ?? "Power profiles unavailable")
         set(sampling, \.title, monitor.nextPollInterval.map { "Sampling every \(Int($0)) seconds" } ?? "Sampling paused while menu is closed")
-        set(cooling, \.title, "Minimum cooling period: \(Int(monitor.holdDuration / 60)) minutes")
+        set(cooling, \.title, "Minimum cooling period: " + (monitor.holdDuration.truncatingRemainder(dividingBy: 60) == 0 ? "\(ThermalSettings.number(monitor.holdDuration / 60)) minutes" : "\(ThermalSettings.number(monitor.holdDuration)) seconds"))
         set(cooling, \.isHidden, !monitor.ownsLowPower)
         set(errorItem, \.title, monitor.error == nil ? "" : "Needs attention…")
         set(errorItem, \.isHidden, monitor.error == nil)
@@ -140,6 +152,20 @@ final class StatusMenu: NSObject, NSMenuDelegate {
                 set(item, \.title, String(format: "%@: %.1f°C", key, value))
             }
         }
+    }
+
+    /// Minutes when the configured hold divides evenly, otherwise seconds, so a
+    /// 90-second hold is not rounded away to "1 minute".
+    private func holdSummary(_ thermal: ThermalSettings) -> String {
+        let base = thermal.minimumHoldSeconds
+        let unit = base.truncatingRemainder(dividingBy: 60) == 0
+            ? "\(ThermalSettings.number(base / 60)) minutes" : "\(ThermalSettings.number(base)) seconds"
+        let cap = ThermalSettings.number(thermal.maximumHoldSeconds / 60)
+        var text = "Minimum hold: \(unit); up to \(cap) minutes on rebound"
+        if monitor.pendingHold > 0 {
+            text += " · \(ThermalSettings.number(monitor.pendingHold))s pending next cycle"
+        }
+        return text
     }
 
     private func set<Value: Equatable>(_ item: NSMenuItem, _ property: ReferenceWritableKeyPath<NSMenuItem, Value>, _ value: Value) {

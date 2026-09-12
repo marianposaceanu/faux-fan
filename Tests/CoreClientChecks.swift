@@ -17,11 +17,22 @@ enum CoreClientChecks {
         await monitor.poll()
         precondition(monitor.sample.hottest != nil && monitor.settings != nil)
         precondition(monitor.hardware.supported && monitor.menuVisible)
+        precondition(monitor.pendingHold == 0, "an idle core reported a staged minimum hold")
         let hidden = await monitor.hideInterface()
         precondition(hidden)
         // Reopening a UI reconnects; it must not reset the core's automation state.
         let reconnected = try CoreClient.connect()
         precondition(reconnected.enabled == monitor.enabled && reconnected.owns == monitor.ownsLowPower)
+        // The core is the authority on settings: the UI must display what it is
+        // running, which here comes from the fixture's own settings file.
+        precondition(
+            monitor.thermalSettings == reconnected.settings,
+            "the UI adapter did not adopt the core's effective settings")
+        precondition(
+            monitor.thermalSettings
+                == ThermalSettings(startCelsius: 84, recoveryCelsius: 66, minimumHoldSeconds: 180),
+            "the configured settings file did not reach the UI adapter: \(monitor.thermalSettings)")
+        precondition(reconnected.configPresent && reconnected.configNotice.isEmpty)
 
         // Temporarily remove this fixture's socket from its advertised path.
         // The core stays alive; restoring the path simulates a transient outage

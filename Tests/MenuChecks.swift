@@ -115,6 +115,24 @@ struct MenuChecks {
                && outage.informativeText.contains("System Settings → Battery"),
                "Recovery guidance names the setting and where to change it")
 
+        // The policy submenu must describe the settings actually in force. A
+        // configured core must never be reported using the compiled defaults.
+        controller.menuWillOpen(menu)
+        func policyLabels() -> [String] { menu.item(withTitle: "Cooling policy")?.submenu?.items.map(\.title) ?? [] }
+        expect(policyLabels() == ["Enable: above 80°C for 6 seconds", "At 90°C: enable immediately",
+                                  "Recover: below 70°C for 45 seconds", "Minimum hold: 2 minutes; up to 10 minutes on rebound"],
+               "Default policy labels match the documented defaults (got \(policyLabels()))")
+        model.policy = ThermalPolicy(settings: ThermalSettings(startCelsius: 86, recoveryCelsius: 64, minimumHoldSeconds: 90))
+        controller.menuWillOpen(menu)
+        expect(policyLabels() == ["Enable: above 86°C for 6 seconds", "At 90°C: enable immediately",
+                                  "Recover: below 64°C for 45 seconds", "Minimum hold: 90 seconds; up to 10 minutes on rebound"],
+               "Configured thresholds must replace the hardcoded 80/70 labels (got \(policyLabels()))")
+        model.policy = ThermalPolicy(settings: ThermalSettings(startCelsius: 80, recoveryCelsius: 70, minimumHoldSeconds: 600))
+        controller.menuWillOpen(menu)
+        expect(policyLabels()[3] == "Minimum hold: 10 minutes; up to 10 minutes on rebound",
+               "A 10-minute base hold must not be described by a shorter rebound cap (got \(policyLabels()[3]))")
+        controller.menuDidClose(menu)
+
         print(failures == 0 ? "Passed \(checks) native menu checks. No power settings changed." : "\(failures) native menu checks failed.")
         exit(failures == 0 ? 0 : 1)
     }

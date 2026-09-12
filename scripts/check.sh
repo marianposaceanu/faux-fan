@@ -3,9 +3,13 @@ set -euo pipefail
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 export TSAN_OPTIONS="${TSAN_OPTIONS:-halt_on_error=1}"
 mkdir -p .build/checks
+# Every fixture supplies its own isolated settings directory. Clearing it here
+# keeps a stray value in the developer's environment from redirecting one of them
+# at a real settings file.
+unset FF_CONFIG_DIRECTORY
 shared=(FauxFan/SystemAccess.swift FauxFan/CoreIPC.swift FauxFan/ThermalPolicy.swift)
-runtime=(Core/CoolingEngine.swift Core/CoreRuntime.swift Core/CoreServer.swift)
-core=("${runtime[@]}" Core/Main.swift)
+runtime=(Core/CoreConfig.swift Core/CoolingEngine.swift Core/CoreRuntime.swift Core/CoreServer.swift)
+core=("${runtime[@]}" Core/CoreCLI.swift Core/Main.swift)
 ui=(FauxFan/PowerControl.swift FauxFan/Hardware.swift)
 # The core and its shared helpers are compiler-checked in Swift 6 language mode,
 # at the bundled core's deployment target so this catches the same code Xcode
@@ -17,9 +21,14 @@ legacy=(-swift-version 5)
 xcrun swiftc "${strict[@]}" -D CORE_TESTING FauxFan/SystemAccess.swift Tests/SystemAccessChecks.swift \
   -o .build/checks/system-checks
 .build/checks/system-checks
-xcrun swiftc "${strict[@]}" -D CORE_TESTING "${shared[@]}" Core/CoolingEngine.swift Tests/EngineChecks.swift \
-  -o .build/checks/engine-checks
+xcrun swiftc "${strict[@]}" -D CORE_TESTING "${shared[@]}" Core/CoreConfig.swift Core/CoolingEngine.swift \
+  Tests/EngineChecks.swift -o .build/checks/engine-checks
 .build/checks/engine-checks
+# Settings file format, validation, atomic writes, locking, and the configurable
+# policy. The fixture override keeps every write inside a temporary directory.
+xcrun swiftc "${strict[@]}" -D CORE_TESTING "${shared[@]}" Core/CoreConfig.swift Tests/ConfigChecks.swift \
+  -o .build/checks/config-checks
+.build/checks/config-checks
 # Actor isolation, worker handoff, cancellation, and shutdown of the live runtime.
 xcrun swiftc "${strict[@]}" -D CORE_TESTING "${shared[@]}" "${runtime[@]}" Tests/RuntimeChecks.swift \
   -o .build/checks/runtime-checks
@@ -55,6 +64,19 @@ if [[ "${1:-}" == --sensors ]]; then
     FauxFan/CoreClient.swift FauxFan/Monitor.swift FauxFan/QuitFlow.swift \
     Tests/CoreClientChecks.swift -o .build/checks/client-checks
   directory="$(mktemp -d /tmp/ff-client.XXXXXX)"
+  # Fixtures redirect the settings file too, so a read-only run never creates or
+  # reads anything under Application Support.
+  export FF_CONFIG_DIRECTORY="$directory/settings"
+  # A non-default settings file proves the whole path: file -> core -> IPC -> UI.
+  mkdir -p "$FF_CONFIG_DIRECTORY"
+  cat > "$FF_CONFIG_DIRECTORY/config.json" <<'SETTINGS'
+{
+  "minimum-hold-seconds" : 180,
+  "recovery-celsius" : 66,
+  "start-celsius" : 84,
+  "version" : 1
+}
+SETTINGS
   .build/checks/read-only-core "$directory/core.sock" &
   core_pid=$!
   trap 'mv -f "$directory/core.sock.offline" "$directory/core.sock" 2>/dev/null || true; .build/checks/core-probe "$directory/core.sock" 6 >/dev/null 2>&1 || kill "$core_pid" 2>/dev/null || true; wait "$core_pid" || true; rm -f "$directory/core.sock" "$directory/core.sock.lock"; rmdir "$directory"' EXIT
@@ -64,7 +86,6 @@ if [[ "${1:-}" == --sensors ]]; then
   done
   .build/checks/client-checks --preview-core-socket "$directory/core.sock"
   wait "$core_pid"
-  rm -f "$directory/core.sock.lock"
-  rmdir "$directory"
+  rm -rf "$directory"
   trap - EXIT
 fi

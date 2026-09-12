@@ -21,19 +21,39 @@ enum CoreMain {
                 throw CoreFailure("The core must run as an unprivileged user.")
             }
             var arguments = Array(CommandLine.arguments.dropFirst())
-            let daemon = arguments.last == "--daemon"
-            let child = arguments.last == "--serve"
-            if daemon || child { arguments.removeLast() }
             #if CORE_READ_ONLY || CORE_TESTING
-                guard arguments.count == 1 else { throw CoreFailure("A fixture requires an isolated socket path.") }
-                let path = arguments[0]
+                guard !arguments.isEmpty else { throw CoreFailure("A fixture requires an isolated socket path.") }
+                let path = arguments.removeFirst()
+                let launchArguments = [path]
             #else
-                guard arguments.isEmpty else { throw CoreFailure("Unknown core arguments.") }
+                let launchArguments: [String] = []
+            #endif
+            // The command-line interface talks to an already-running core over the
+            // same socket as the UI. It is never a second controller: it sends the
+            // existing commands and never reads sensors or writes power itself.
+            if let first = arguments.first, CoreCLI.handles(first) {
+                #if CORE_READ_ONLY || CORE_TESTING
+                    let socket = path
+                #else
+                    // Directory validation failures are not evidence that the
+                    // core is absent. Preserve the error instead of guessing.
+                    let socket = try CoreIPC.socketPath()
+                #endif
+                exit(await CoreCLI.run(arguments, socketPath: socket, launchArguments: launchArguments))
+            }
+            #if !(CORE_READ_ONLY || CORE_TESTING)
                 let path = try CoreIPC.socketPath()
             #endif
+            let daemon = arguments == ["--daemon"]
+            let child = arguments == ["--serve"]
+            guard daemon || child || arguments.isEmpty else {
+                // A mistyped command line is a usage error, not a core failure.
+                fputs("faux-fan-core: Unknown command or arguments.\nRun 'faux-fan-core --help'.\n", stderr)
+                exit(2)
+            }
             _ = try CoreIPC.address(path)
             if daemon {
-                try CoreServer.detach(arguments: arguments)
+                try CoreServer.detach(arguments: launchArguments)
                 return
             }
             if child && setsid() < 0 { throw CoreFailure("Cannot detach the core session.") }
@@ -50,7 +70,8 @@ enum CoreMain {
             #endif
             defer { SMCAccess.close() }  // Covers failures before a runtime owns the connection.
             // The engine is built on the runtime's worker once the lock is held,
-            // so saved ownership is recovered by exactly one core.
+            // so saved ownership is recovered by exactly one core. The settings
+            // file is read there too, under the same shared lock offline edits use.
             try await CoreServer.run(path: path) {
                 #if CORE_TESTING
                     if getenv("FF_TEST_SLOW_START") != nil {

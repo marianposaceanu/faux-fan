@@ -16,8 +16,17 @@ private func trimASCIIWhitespace<S: StringProtocol>(_ text: S) -> String {
 }
 
 struct CoreFailure: Error {
+    /// Separates "nothing is listening" from "something went wrong on the way",
+    /// so a caller can report a stopped core without ever reporting a timed-out
+    /// or half-answered one as stopped.
+    enum Kind: Sendable { case failure, noListener }
+
     let message: String
-    init(_ message: String) { self.message = message }
+    let kind: Kind
+    init(_ message: String, kind: Kind = .failure) {
+        self.message = message
+        self.kind = kind
+    }
 }
 
 struct CoreHardware {

@@ -15,6 +15,8 @@ final class Monitor: ObservableObject {
     @Published private(set) var connected = false
     @Published private var coreInterval: TimeInterval?
     @Published private var coreHold: TimeInterval = 120
+    @Published private var coreSettings = ThermalSettings.defaults
+    @Published private var corePendingHold: TimeInterval = 0
     let hardware: Hardware
     let preview: Bool
     private var timer: Timer?
@@ -22,6 +24,10 @@ final class Monitor: ObservableObject {
     private var immediateRefresh = false
 
     var holdDuration: TimeInterval { preview ? policy.holdDuration : coreHold }
+    /// Always the core's effective settings: it owns the policy, so the menu must
+    /// never print the compiled defaults while a configured core runs something else.
+    var thermalSettings: ThermalSettings { preview ? policy.settings : coreSettings }
+    var pendingHold: TimeInterval { preview ? 0 : corePendingHold }
     var nextPollInterval: TimeInterval? {
         if !preview { return coreInterval }
         guard menuVisible || enabled || ownsLowPower else { return nil }
@@ -56,6 +62,8 @@ final class Monitor: ObservableObject {
         settings = snapshot.profilesValid ? PowerSettings(battery: snapshot.battery, charger: snapshot.charger) : nil
         coreInterval = snapshot.interval > 0 ? snapshot.interval : nil
         coreHold = snapshot.hold
+        coreSettings = snapshot.settings
+        corePendingHold = snapshot.pendingHold
         let message = snapshot.error
         error = message.isEmpty ? nil : message
         var readings: [String: Double] = [:]
