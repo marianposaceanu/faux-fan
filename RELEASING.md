@@ -1,6 +1,8 @@
 # Releases
 
-## v0.4.0 private test
+## v0.4.1 private test
+
+Includes a deterministic async Settings test fix found during v0.4.0 packaging; that earlier tag produced no release assets.
 
 Requires macOS 26 (Tahoe) or later and Xcode 26+ to build. Both the UI and headless core enforce the new minimum. CI and release packaging use native arm64 `macos-26` runners. Older tags retain their original compatibility requirements.
 

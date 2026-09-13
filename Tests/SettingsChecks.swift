@@ -21,17 +21,53 @@ enum SettingsChecks {
         }
     }
 
+    /// How long a check waits for work that must finish. Generous on purpose: it
+    /// is a deadlock guard, not a timing assumption, so a loaded machine spends
+    /// what it needs and only a hang reaches it.
+    static let limit: TimeInterval = 30
+
     /// Drives the main run loop until a MainActor task finishes, the same way the
     /// window's own Save does when the user clicks it.
     static func finish(_ body: @escaping () async -> SettingsOutcome) -> SettingsOutcome {
         var outcome: SettingsOutcome?
         Task { outcome = await body() }
-        while outcome == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
-        return outcome!
+        guard settle("the monitor write finished", until: { outcome != nil }), let outcome else {
+            return .notSaved("the write never finished")
+        }
+        return outcome
     }
 
+    /// Waits for work to actually finish, rather than for a duration someone
+    /// guessed. A store is in flight from the click until its `Task` completes,
+    /// and on a loaded machine that outlasts any fixed wait: the checks that
+    /// follow would then run against a half-done write — or, worse, change
+    /// something the pending write still reads, turning it into a refusal that
+    /// leaves the file exactly as the check had just broken it.
+    @discardableResult
+    static func settle(_ message: String, until condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(limit)
+        while !condition() {
+            guard Date() < deadline else {
+                expect(false, "timed out after \(limit)s waiting until \(message)")
+                return false
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        checks += 1
+        return true
+    }
+
+    /// A settling window for the checks that assert something did *not* happen,
+    /// where there is no completion to wait for. Never used to wait for a write.
     static func drain(_ seconds: TimeInterval = 0.05) {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    /// Waits out a store the window started, whether or not one was started at
+    /// all: a draft the window rejected never reaches the monitor, and reports
+    /// its refusal before the click returns.
+    static func settled(_ controller: SettingsWindowController, _ message: String) {
+        settle(message, until: { !controller.savingHook })
     }
 
     static func stored() -> ThermalSettings? { SettingsStore.load().settings }
@@ -305,7 +341,7 @@ enum SettingsChecks {
         let before = fileText()
         controller.editorHook(.startCelsius)?.stringValue = "95"
         controller.saveHook()
-        drain()
+        settled(controller, "the window finished with the out-of-range draft")
         expect(controller.statusIsErrorHook && controller.statusTextHook.contains("between 40 and 90"),
                "an out-of-range value is reported (got \(controller.statusTextHook))")
         expect(controller.editorHook(.startCelsius)?.stringValue == "95", "the rejected draft is retained as typed")
@@ -316,7 +352,7 @@ enum SettingsChecks {
         controller.editorHook(.startCelsius)?.stringValue = "80"
         controller.editorHook(.recoveryCelsius)?.stringValue = "76"
         controller.saveHook()
-        drain()
+        settled(controller, "the window finished with the rejected pair")
         expect(controller.statusIsErrorHook && controller.statusTextHook.contains("at least 5°C below"),
                "the cross-field rule is enforced in the window (got \(controller.statusTextHook))")
         expect(fileText() == before, "a rejected pair never reaches the file")
@@ -328,7 +364,7 @@ enum SettingsChecks {
         controller.editorHook(.recoveryCelsius)?.stringValue = "60"
         controller.editorHook(.minimumHoldSeconds)?.stringValue = "300"
         controller.saveHook()
-        drain()
+        settled(controller, "the valid draft was written")
         expect(stored() == ThermalSettings(startCelsius: 88, recoveryCelsius: 60, minimumHoldSeconds: 300),
                "a valid draft is saved as one tuple")
         expect(!controller.statusIsErrorHook && controller.statusTextHook.contains("Saved"),
@@ -354,10 +390,24 @@ enum SettingsChecks {
         let alert = SettingsWindowController.restoreAlert()
         expect(alert.buttons.map(\.title) == ["Restore Defaults", "Cancel"], "the repair is confirmed first")
         reopened.restoreDefaultsHook()
-        drain()
+        settled(reopened, "the repair was written")
         expect(stored() == .defaults, "the confirmed repair writes the defaults")
         expect(reopened.editorHook(.startCelsius)?.stringValue == "80", "the window shows the repaired values")
         expect(closes == 1 && opened === reopened, "Restore Defaults stays open on what it just repaired")
+
+        // The same repair, with the write still in flight when the check
+        // resumes. A wait of a fixed length returns before it reaches the
+        // monitor, and the busy flag the checks below set would then refuse it:
+        // the malformed file would survive untouched, and the next save — which
+        // reads the file before replacing it — would throw out of these checks
+        // rather than fail one of them.
+        try "{ broken".write(toFile: CoreConfig.path, atomically: true, encoding: .utf8)
+        reopened.reload()
+        reopened.restoreDefaultsHook(heldFor: 0.3)
+        expect(reopened.savingHook, "the held repair is in flight")
+        settled(reopened, "the held repair finished")
+        expect(stored() == .defaults, "a repair still in flight is waited for, not missed")
+        expect(!monitor.busy, "the repair released the monitor before the checks that claim it")
 
         func save() -> NSButton? { reopened.buttonsHook().first { $0.title == "Save and Close" } }
         func reset() -> NSButton? { reopened.buttonsHook().first { $0.title == "Restore Defaults…" } }
@@ -399,7 +449,7 @@ enum SettingsChecks {
         // A repeat click on the same in-flight save.
         reopened.editorHook(.recoveryCelsius)?.stringValue = "55"
         reopened.saveHook()
-        drain()
+        settled(reopened, "the write that was in flight finished")
         expect(stored() == ThermalSettings(startCelsius: 82, recoveryCelsius: 66, minimumHoldSeconds: 180),
                "the click that was in flight is the only write (got \(String(describing: stored())))")
         expect(reopened.editorHook(.minimumHoldSeconds)?.stringValue == "240"
@@ -433,7 +483,7 @@ enum SettingsChecks {
         let restingHeight = statusHeight()
         reopened.editorHook(.startCelsius)?.stringValue = "95"
         reopened.saveHook()
-        drain()
+        settled(reopened, "the rejection was reported")
         expect(reopened.statusIsErrorHook, "the rejection is reported")
         expect(actionsOrigin() == restingOrigin,
                "an error message must not move the buttons (\(actionsOrigin()) vs \(restingOrigin))")
@@ -453,7 +503,7 @@ enum SettingsChecks {
         reopened.editorHook(.startCelsius)?.stringValue = "84"
         reopened.saveHook()
         reopened.editorHook(.minimumHoldSeconds)?.stringValue = "200"
-        drain()
+        settled(reopened, "the reported save finished")
         expect(!reopened.statusIsErrorHook && reopened.statusTextHook.contains("Saved"), "the save is reported")
         expect(statusHeight() == restingHeight,
                "the longest message fits the reserved height (\(statusHeight()) vs \(restingHeight))")
@@ -486,7 +536,7 @@ enum SettingsChecks {
             fieldEditor.selectAll(nil)
             fieldEditor.insertText("78", replacementRange: fieldEditor.selectedRange())
             fieldEditor.insertNewline(nil)
-            drain()
+            settled(submitting, "the draft submitted with Return was written")
         } else {
             expect(false, "the start row did not begin editing for the Return check")
         }
@@ -559,7 +609,7 @@ enum SettingsChecks {
         controller.close()
     }
 
-    static func main() throws {
+    static func main() {
         let arguments = CommandLine.arguments
         // The same fixture contract the other UI checks use: an explicit socket
         // nothing is listening on, so a real core can never be contacted.
@@ -580,13 +630,25 @@ enum SettingsChecks {
         NSApp.setActivationPolicy(.accessory)
         let monitor = Monitor()
         if let screenshot = arguments.firstIndex(of: "--screenshot"), arguments.indices.contains(screenshot + 1) {
-            try screenshots(monitor, into: arguments[screenshot + 1])
+            do { try screenshots(monitor, into: arguments[screenshot + 1]) } catch {
+                print("FAIL: the screenshots threw: \((error as? CoreFailure)?.message ?? error.localizedDescription)")
+                exit(1)
+            }
             return
         }
-        draftChecks()
-        try storeChecks()
-        try monitorChecks(monitor)
-        try windowChecks(monitor)
+        do {
+            draftChecks()
+            try storeChecks()
+            try monitorChecks(monitor)
+            try windowChecks(monitor)
+        } catch {
+            // A throw out of a check is a failure to report, not a trap. Letting
+            // it reach the top level aborts the process, and everything printed
+            // so far is still buffered: the run reports only the trap, without
+            // the FAIL lines that say which check went wrong first.
+            print("FAIL: a check threw: \((error as? CoreFailure)?.message ?? error.localizedDescription)")
+            failures += 1
+        }
         print(failures == 0
             ? "Passed \(checks) settings window checks. No power settings changed."
             : "\(failures) settings window checks failed.")

@@ -400,6 +400,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         var statusFrameHook: NSRect { statusLabel.frame }
         func saveHook() { save() }
         func restoreDefaultsHook() { store { await self.monitor.restoreDefaultSettings() } }
+        /// The same repair, with the write held before it reaches the monitor.
+        /// A store is in flight from the moment the click returns, but a loaded
+        /// machine can leave it that way for longer than any fixed wait, so this
+        /// makes that window explicit instead of leaving it to the scheduler.
+        func restoreDefaultsHook(heldFor delay: TimeInterval) {
+            store {
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                return await self.monitor.restoreDefaultSettings()
+            }
+        }
     #endif
 }
 
