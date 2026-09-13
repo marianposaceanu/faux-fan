@@ -18,6 +18,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusMenu: StatusMenu!
     private var monitor: Monitor!
     private var powerObservation: AnyCancellable?
+    private var automationObservation: AnyCancellable?
+    /// What the status item is currently drawing. The icon is only replaced when
+    /// the state it reports actually changed, so neither a power notification nor
+    /// a published snapshot redraws the menu bar for nothing.
+    private var iconState: IconState?
+
+    private struct IconState: Equatable {
+        let enabled: Bool
+        let lowPowerActive: Bool
+    }
     /// Created on first use and released when the window closes, so an app that
     /// never opens Settings carries none of its cost.
     private var settingsWindow: SettingsWindowController?
@@ -44,10 +54,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if state == "unavailable" { monitor.error = "CPU sensors are unavailable. No automatic power changes will be made until valid readings return." }
         }
         statusItem = NSStatusBar.system.statusItem(withLength: 18)
-        updatePowerIcon()
+        updateIcon()
         powerObservation = NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.updatePowerIcon() }
+            .sink { [weak self] _ in self?.updateIcon() }
+        // The icon reports automation as well as Low Power Mode, so it follows
+        // the published value rather than waiting for the next poll. `@Published`
+        // emits before the property is assigned, which is why the new value is
+        // read from the publisher instead of from the monitor.
+        automationObservation = monitor.$enabled.removeDuplicates().sink { [weak self] enabled in
+            MainActor.assumeIsolated { self?.updateIcon(enabled: enabled) }
+        }
         statusItem.button?.toolTip = "Faux Fan · CPU temperature & automatic cooling"
         statusItem.button?.setAccessibilityLabel("Faux Fan")
         statusMenu = StatusMenu(monitor: monitor, onHide: { [weak self] in self?.hideInterface() },
@@ -57,8 +74,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         monitor.start()
     }
 
-    private func updatePowerIcon() {
-        statusItem.button?.image = StatusMenu.icon(lowPowerActive: monitor.lowPowerActive)
+    private func updateIcon(enabled: Bool? = nil) {
+        let state = IconState(enabled: enabled ?? monitor.enabled, lowPowerActive: monitor.lowPowerActive)
+        guard state != iconState else { return }
+        iconState = state
+        statusItem.button?.image = StatusMenu.icon(enabled: state.enabled, lowPowerActive: state.lowPowerActive)
     }
 
     private func showSettings() {

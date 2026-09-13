@@ -1,6 +1,6 @@
 # Faux Fan
 
-A tiny, dependency-free macOS cooling utility for fanless Apple Silicon MacBook Airs. An optional half-fan icon opens live CPU temperatures, power profiles, automation status, and a per-sensor submenu. A separate unprivileged Swift core keeps working when the UI exits, and the same core binary is the command-line interface. Three thermal settings live in one human-readable JSON file shared by the core, the CLI, and the UI. No Dock icon, accounts, Internet access, analytics, or root daemon.
+A tiny, dependency-free macOS cooling utility for fanless Apple Silicon MacBook Airs. An optional menu-bar snowflake — badged with a small pause mark while automation is paused — opens live CPU temperatures, power profiles, automation status, and a per-sensor submenu. A separate unprivileged Swift core keeps working when the UI exits, and the same core binary is the command-line interface. Three thermal settings live in one human-readable JSON file shared by the core, the CLI, and the UI. No Dock icon, accounts, Internet access, analytics, or root daemon.
 
 The UI uses standard AppKit `NSStatusItem`, `NSMenu`, and `NSMenuItem` components, plus a standard `NSWindow` Settings window built from stock `NSGridView`, `NSTextField`, `NSStepper`, and `NSButton` controls, inheriting Tahoe's native appearance and screen-aware menu positioning. There are no SwiftUI hosting views, custom popovers, charts, or custom window coordinates. Open menus show completed samples without flashing an intermediate busy state, and unchanged menu items are not invalidated. Hidden menus incur no UI-refresh work.
 
@@ -41,7 +41,7 @@ Box-and-arrow style inspired by [ASCII Diagrams](https://asciidiagrams.github.io
 
 1. Open `FauxFan.xcodeproj` in Xcode 16 or newer.
 2. Select **FauxFan → My Mac** and Run (⌘R). Requires macOS 13+ and Apple Silicon. Xcode builds the UI and bundled Swift core using the project's configured signing identity.
-3. Click the half-fan in the menu bar. Monitoring starts immediately.
+3. Click the snowflake in the menu bar. Monitoring starts immediately.
 4. Choose **Enable automatic cooling**, review the permission explanation, and authorize once with an administrator account. Subsequent launches remember the automation setting.
 
 For another developer account, select your own signing team in Xcode. CI builds without signing credentials. Downloadable releases, when available, are in the private repository's [Releases](https://github.com/marianposaceanu/faux-fan/releases); check their signing/notarization status before installing.
@@ -138,11 +138,12 @@ There is deliberately **no file watcher and no polling**: the file changes almos
 
 ### The Settings window
 
-**Settings… (⌘,)** in the menu opens a standard titled, closable window with one row per setting — a text field, a stepper, and the field's range — plus the file's path, a result line, **Restore Defaults…**, **Reveal Settings File**, and **Save**. It edits the same file through the same `CoreConfig` API the core and CLI use, so there is no second copy of the format, the bounds, the lock, or the atomic write.
+**Settings… (⌘,)** in the menu opens a standard titled, closable window with one row per setting — a text field, a stepper, and the field's range — plus the file's path, a result line, **Restore Defaults…**, **Reveal Settings File**, and **Save and Close**. It edits the same file through the same `CoreConfig` API the core and CLI use, so there is no second copy of the format, the bounds, the lock, or the atomic write.
 
-- **Save writes all three values as one atomic replacement.** Saving field by field could be rejected halfway and leave a combination nobody asked for — a lowered `start-celsius` momentarily less than 5°C from the stored `recovery-celsius` — so the window always hands over the whole tuple.
+- **Save and Close writes all three values as one atomic replacement.** Saving field by field could be rejected halfway and leave a combination nobody asked for — a lowered `start-celsius` momentarily less than 5°C from the stored `recovery-celsius` — so the window always hands over the whole tuple.
 - **Values are validated before anything is written**, with the same messages the CLI produces, and are **rejected rather than clamped**. A rejected draft is kept exactly as typed and the cursor returns to the field at fault; the file is not touched.
 - **Saving and applying are reported separately.** Saving never starts the core and never enables automation: a core that is already running is asked to re-read, and its reply updates the menu's effective values without any extra polling. If nothing is running, the window says the file was saved and will be read at the next start. If a running core did not take it, the window says the file was saved but the core is still using its previous values.
+- **The window closes only when the save is actually in force** — re-read by the running core, or stored with no core to read it. A rejected draft, and a save the running core did not apply, keep the window open with the reason on screen. **Restore Defaults…** always stays open on what it just repaired, and text typed while a write was in flight keeps the window open too: it was never saved, so dismissing the window would discard it silently.
 - **A file that cannot be read is reported and preserved.** The window shows the notice, keeps showing the core's effective values, and refuses to overwrite the file with a draft. **Restore Defaults…**, confirmed first, is the explicit repair — the same deliberate exception as `config reset`.
 - **Reveal Settings File** selects the file in Finder, or the folder it will be created in, and never creates either.
 
@@ -158,6 +159,7 @@ The core is the authority on effective settings; the CLI and the UI only display
 
 ## Optional UI / headless mode
 
+- The menu-bar icon is the stock **snowflake** SF Symbol — the same one the **Enable automatic cooling** item carries. It is drawn plain while automation is enabled, and while it is paused the same snowflake carries a small **pause badge** in its lower-right corner: a disc with the stock `pause.fill` symbol punched out of it, over a transparent clearance ring so both marks stay legible once macOS flattens the template image to one colour. `snowflake.slash` is not used; its full-height stroke is cramped at status-item size. Both states are the same size, so the item's width never changes, and both turn **orange** while Low Power Mode is on. Both symbols ship with macOS 13, the deployment target. The icon follows the automation state as it is published, so a transition shows at once without any polling of its own.
 - Uncheck **Show menu-bar icon**, then confirm **Hide icon**. The Swift/AppKit process exits completely; the core keeps the current automation setting and any owned cooling cycle. Hiding does not enable automation if it was paused.
 - Open **Faux Fan** again from Finder or Spotlight to show the icon and reconnect to the same core. Opening the UI does not reset its thermal policy.
 - The **Cooling policy** submenu and the minimum-hold line show the core's **effective** settings, never compiled defaults, so a configured core is described accurately. A staged minimum hold is labelled as pending.

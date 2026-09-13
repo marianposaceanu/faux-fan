@@ -19,7 +19,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var steppers: [ThermalSettings.Field: NSStepper] = [:]
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private let pathLabel = NSTextField(labelWithString: "")
-    private let saveButton = NSButton(title: "Save", target: nil, action: nil)
+    private let saveButton = NSButton(title: "Save and Close", target: nil, action: nil)
     private let resetButton = NSButton(title: "Restore Defaults…", target: nil, action: nil)
     private let revealButton = NSButton(title: "Reveal Settings File", target: nil, action: nil)
     private var saving = false
@@ -290,7 +290,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             if let field = draft.offendingField() { window?.makeFirstResponder(editors[field]) }
             return
         }
-        store { await self.monitor.saveSettings(settings) }
+        store(closeWhenInEffect: true) { await self.monitor.saveSettings(settings) }
     }
 
     /// Replacing a file the user may have edited by hand is confirmed first.
@@ -319,7 +319,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         NSWorkspace.shared.activateFileViewerSelecting([target])
     }
 
-    private func store(_ write: @escaping () async -> SettingsOutcome) {
+    /// `closeWhenInEffect` is what Save and Close means: the window dismisses
+    /// itself only once the write is known to be in force — read back by the
+    /// running core, or stored with no core to read it. Everything else keeps it
+    /// open with the reason on screen: a refusal, a save the running core did not
+    /// apply, and Restore Defaults, which is a repair the user stays to look at.
+    private func store(closeWhenInEffect: Bool = false, _ write: @escaping () async -> SettingsOutcome) {
         // A second click while the first write is in flight is the same click:
         // it must not write the file again.
         guard !saving else { return }
@@ -331,23 +336,40 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             saving = false
             // A written file becomes the draft, so the window shows what is
             // stored; a refused write leaves the typed values alone.
+            var edited = false
             if outcome.savedFile, let stored = SettingsStore.load().settings {
-                adopt(stored, keeping: submitted)
+                edited = adopt(stored, keeping: submitted)
             }
             show(outcome.summary(path: CoreConfig.path), error: outcome.problem != nil)
             updateEnabled()
+            if closeWhenInEffect && Self.closesAfterSave(outcome, edited: edited) { window?.close() }
         }
+    }
+
+    /// Save and Close dismisses the window only for a write that is actually in
+    /// force — read back by the running core, or stored with no core to read it.
+    /// A refusal and a save the running core did not apply both stay on screen
+    /// with their reason, and so does text typed while the write was in flight:
+    /// it was never saved, so closing would discard it without saying so.
+    /// Separate from the click so the rule can be checked without a live core.
+    static func closesAfterSave(_ outcome: SettingsOutcome, edited: Bool) -> Bool {
+        outcome.inEffect && !edited
     }
 
     /// Shows what was stored, except in a field the user typed in while the write
     /// was in flight: that text is newer than the file and stays as they left it.
-    private func adopt(_ stored: ThermalSettings, keeping submitted: [ThermalSettings.Field: String]) {
+    /// Returns whether any field was left holding such unsaved text.
+    @discardableResult
+    private func adopt(_ stored: ThermalSettings, keeping submitted: [ThermalSettings.Field: String]) -> Bool {
         let saved = SettingsDraft(stored)
+        var edited = false
         for field in ThermalSettings.Field.allCases {
             let current = editors[field]?.stringValue ?? draft[field]
+            if current != submitted[field] { edited = true }
             draft[field] = current == submitted[field] ? saved[field] : current
         }
         fill()
+        return edited
     }
 
     // MARK: - Lifecycle

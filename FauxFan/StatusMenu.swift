@@ -62,7 +62,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         policy.submenu = details
         menu.addItem(policy)
         menu.addItem(.separator())
-        automation.image = Self.symbol("snowflake", "Automatic cooling")
+        automation.image = Self.symbol(Self.coolingSymbolName, "Automatic cooling")
         automation.target = self
         automation.action = #selector(toggleAutomation)
         menu.addItem(automation)
@@ -219,30 +219,73 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         return image
     }
 
-    static func icon(lowPowerActive: Bool = false) -> NSImage {
-        let image = NSImage(size: NSSize(width: 14, height: 18), flipped: false) { _ in
-            (lowPowerActive ? NSColor.systemOrange : NSColor.labelColor).setFill()
-            // A compact, rounded half-fan, with clear space around the hub.
-            for angle: CGFloat in [-60, 0, 60] {
-                let path = NSBezierPath()
-                path.move(to: NSPoint(x: 0, y: 1.7))
-                path.curve(to: NSPoint(x: -1.1, y: 5.2),
-                           controlPoint1: NSPoint(x: -0.55, y: 2), controlPoint2: NSPoint(x: -1.45, y: 4.4))
-                path.curve(to: NSPoint(x: 1.1, y: 5.2),
-                           controlPoint1: NSPoint(x: -1.1, y: 6.5), controlPoint2: NSPoint(x: 1.1, y: 6.5))
-                path.curve(to: NSPoint(x: 0, y: 1.7),
-                           controlPoint1: NSPoint(x: 1.45, y: 4.4), controlPoint2: NSPoint(x: 0.55, y: 2))
-                path.close()
-                let transform = AffineTransform(translationByX: 7, byY: 6)
-                var rotation = AffineTransform(rotationByDegrees: angle)
-                rotation.append(transform)
-                path.transform(using: rotation)
-                path.fill()
+    /// The menu-bar icon is the same stock symbol the "Enable automatic cooling"
+    /// item carries, so the icon and the action it reflects never drift apart.
+    /// Paused automation keeps that snowflake and badges its lower-right corner
+    /// with a small pause mark: `snowflake.slash` draws a full-height stroke
+    /// across the glyph, which is cramped at status-item size. The badge is a
+    /// disc with the stock `pause.fill` symbol punched straight out of it, so
+    /// the bars stay clear in the template state and in the Low Power orange
+    /// alike. Both symbols shipped in SF Symbols 4, which is this app's macOS 13
+    /// deployment target, so neither needs a fallback glyph.
+    static let coolingSymbolName = "snowflake"
+    static let pausedBadgeSymbolName = "pause.fill"
+    /// Sized for the compact 18pt status item: the snowflake is 16 points high
+    /// here and the badge is drawn inside that same box, so the paused and
+    /// enabled states are the same size and neither changes the item's width.
+    static let iconPointSize: CGFloat = 13
+    static let badgeDiameter: CGFloat = 7.5
+    /// Transparent clearance punched around the badge. The icon is a template
+    /// image, so macOS fills every opaque pixel with one colour; without this
+    /// gap the badge would merge into the snowflake's lower-right arm.
+    static let badgeClearance: CGFloat = 1
+
+    /// Low Power Mode keeps the orange fill it has always had, which is the one
+    /// state that is not template-rendered; every other state hands the menu
+    /// bar's own colour, contrast and highlight treatment back to macOS.
+    static func icon(enabled: Bool, lowPowerActive: Bool = false) -> NSImage {
+        var configuration = NSImage.SymbolConfiguration(pointSize: iconPointSize, weight: .regular)
+        if lowPowerActive {
+            configuration = configuration.applying(NSImage.SymbolConfiguration(paletteColors: [.systemOrange]))
+        }
+        let description = enabled
+            ? "Faux Fan · automatic cooling enabled" : "Faux Fan · automatic cooling paused"
+        let base = NSImage(systemSymbolName: coolingSymbolName, accessibilityDescription: description)?
+            .withSymbolConfiguration(configuration)
+            ?? NSImage(size: NSSize(width: iconPointSize, height: iconPointSize))
+        let image = enabled ? base : badged(base, lowPowerActive: lowPowerActive, description: description)
+        image.isTemplate = !lowPowerActive
+        return image
+    }
+
+    /// Composites the pause badge into the snowflake's own box at AppKit's
+    /// native resolution. The clearance ring is erased before the disc is drawn,
+    /// so the two marks stay separate once macOS flattens a template image to a
+    /// single colour, and the bars are erased out of the disc rather than drawn
+    /// on top of it, so they read as clear at either colour.
+    private static func badged(_ base: NSImage, lowPowerActive: Bool, description: String) -> NSImage {
+        let size = base.size
+        let badgeRect = NSRect(x: size.width - badgeDiameter, y: 0,
+                               width: badgeDiameter, height: badgeDiameter)
+        let bars = NSImage(systemSymbolName: pausedBadgeSymbolName, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: badgeDiameter * 0.62,
+                                                                 weight: .black))
+        let image = NSImage(size: size, flipped: false) { bounds in
+            base.draw(in: bounds)
+            NSGraphicsContext.current?.compositingOperation = .clear
+            NSBezierPath(ovalIn: badgeRect.insetBy(dx: -badgeClearance, dy: -badgeClearance)).fill()
+            NSGraphicsContext.current?.compositingOperation = .sourceOver
+            (lowPowerActive ? NSColor.systemOrange : NSColor.black).setFill()
+            NSBezierPath(ovalIn: badgeRect).fill()
+            if let bars {
+                let barsRect = NSRect(x: badgeRect.midX - bars.size.width / 2,
+                                      y: badgeRect.midY - bars.size.height / 2,
+                                      width: bars.size.width, height: bars.size.height)
+                bars.draw(in: barsRect, from: .zero, operation: .destinationOut, fraction: 1)
             }
-            NSBezierPath(ovalIn: NSRect(x: 6, y: 5, width: 2, height: 2)).fill()
             return true
         }
-        image.isTemplate = !lowPowerActive
+        image.accessibilityDescription = description
         return image
     }
 }

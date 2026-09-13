@@ -195,7 +195,7 @@ enum SettingsChecks {
         // The app delegate's lazy creation: one instance, created on first use.
         var opened: SettingsWindowController?
         var closes = 0
-        func present() {
+        @discardableResult func present() -> SettingsWindowController {
             if opened == nil {
                 opened = SettingsWindowController(monitor: monitor) {
                     closes += 1
@@ -203,6 +203,7 @@ enum SettingsChecks {
                 }
             }
             opened?.present()
+            return opened!
         }
         present()
         let first = opened
@@ -229,7 +230,21 @@ enum SettingsChecks {
         expect(controller.editorHook(.startCelsius)?.accessibilityLabel() == "start-celsius",
                "accessibility keeps the documented setting names")
 
-        // Validation: the draft survives, the file is untouched.
+        // The primary button says what it does, and it is the only one that
+        // dismisses the window: Restore Defaults is a repair the user stays for.
+        expect(controller.buttonsHook().contains { $0.title == "Save and Close" },
+               "the primary button names both halves of what it does")
+        expect(SettingsWindowController.closesAfterSave(.savedAndApplied, edited: false)
+               && SettingsWindowController.closesAfterSave(.savedCoreStopped, edited: false),
+               "a write that is in force closes the window")
+        expect(!SettingsWindowController.closesAfterSave(.notSaved("refused"), edited: false)
+               && !SettingsWindowController.closesAfterSave(.savedNotApplied("refused"), edited: false),
+               "a refusal, and a save the running core did not apply, stay on screen")
+        expect(!SettingsWindowController.closesAfterSave(.savedAndApplied, edited: true),
+               "text typed during the write is never discarded by closing")
+
+        // Validation: the draft survives, the file is untouched, and a window
+        // that saved nothing must not dismiss itself.
         let before = fileText()
         controller.editorHook(.startCelsius)?.stringValue = "95"
         controller.saveHook()
@@ -239,6 +254,7 @@ enum SettingsChecks {
         expect(controller.editorHook(.startCelsius)?.stringValue == "95", "the rejected draft is retained as typed")
         expect(fileText() == before, "a rejected draft never reaches the file")
         expect(window.firstResponder !== window, "the cursor moves back to the offending field")
+        expect(closes == 0 && opened === controller, "a rejected value keeps the window open to be corrected")
 
         controller.editorHook(.startCelsius)?.stringValue = "80"
         controller.editorHook(.recoveryCelsius)?.stringValue = "76"
@@ -247,7 +263,10 @@ enum SettingsChecks {
         expect(controller.statusIsErrorHook && controller.statusTextHook.contains("at least 5°C below"),
                "the cross-field rule is enforced in the window (got \(controller.statusTextHook))")
         expect(fileText() == before, "a rejected pair never reaches the file")
+        expect(closes == 0 && opened === controller, "a rejected pair keeps the window open too")
 
+        // A valid draft, with nothing listening on the fixture socket: stored
+        // with no core to apply it is in force, so the window closes itself.
         controller.editorHook(.startCelsius)?.stringValue = "88"
         controller.editorHook(.recoveryCelsius)?.stringValue = "60"
         controller.editorHook(.minimumHoldSeconds)?.stringValue = "300"
@@ -258,23 +277,33 @@ enum SettingsChecks {
         expect(!controller.statusIsErrorHook && controller.statusTextHook.contains("Saved"),
                "the outcome is reported (got \(controller.statusTextHook))")
         expect(controller.editorHook(.startCelsius)?.stringValue == "88", "the window shows what was stored")
+        expect(closes == 1 && opened == nil && !window.isVisible,
+               "a save that is in force dismisses the window and releases the controller")
 
-        // An unreadable file: reported, kept, and repaired only on request.
+        // Reopening reads the file again, so the saved values are what is shown.
+        let reopened = present()
+        expect(reopened !== controller, "the closed controller was released; reopening builds a new one")
+        expect(reopened.editorHook(.startCelsius)?.stringValue == "88",
+               "a reopened window starts from the persisted settings")
+
+        // An unreadable file: reported, kept, and repaired only on request. The
+        // repair leaves the window open on what it just wrote.
         try "{ broken".write(toFile: CoreConfig.path, atomically: true, encoding: .utf8)
-        controller.reload()
-        expect(controller.statusIsErrorHook && controller.statusTextHook.contains("valid JSON")
-               && controller.statusTextHook.contains("Restore Defaults"),
-               "a malformed file names the repair (got \(controller.statusTextHook))")
+        reopened.reload()
+        expect(reopened.statusIsErrorHook && reopened.statusTextHook.contains("valid JSON")
+               && reopened.statusTextHook.contains("Restore Defaults"),
+               "a malformed file names the repair (got \(reopened.statusTextHook))")
         expect(fileText() == "{ broken", "opening the window never rewrites the file")
         let alert = SettingsWindowController.restoreAlert()
         expect(alert.buttons.map(\.title) == ["Restore Defaults", "Cancel"], "the repair is confirmed first")
-        controller.restoreDefaultsHook()
+        reopened.restoreDefaultsHook()
         drain()
         expect(stored() == .defaults, "the confirmed repair writes the defaults")
-        expect(controller.editorHook(.startCelsius)?.stringValue == "80", "the window shows the repaired values")
+        expect(reopened.editorHook(.startCelsius)?.stringValue == "80", "the window shows the repaired values")
+        expect(closes == 1 && opened === reopened, "Restore Defaults stays open on what it just repaired")
 
-        func save() -> NSButton? { controller.buttonsHook().first { $0.title == "Save" } }
-        func reset() -> NSButton? { controller.buttonsHook().first { $0.title == "Restore Defaults…" } }
+        func save() -> NSButton? { reopened.buttonsHook().first { $0.title == "Save and Close" } }
+        func reset() -> NSButton? { reopened.buttonsHook().first { $0.title == "Restore Defaults…" } }
 
         // A background poll is over long before the window would report it, so it
         // must leave every control exactly as it was: no flash under the cursor.
@@ -298,77 +327,87 @@ enum SettingsChecks {
 
         // A fast save: the editors stay usable throughout, text typed while the
         // write is in flight is kept, and a second click does not write again.
+        // That newer text is also why this save does not close the window.
         _ = try SettingsStore.save(ThermalSettings(startCelsius: 84, recoveryCelsius: 66, minimumHoldSeconds: 180))
-        controller.reload()
-        controller.editorHook(.startCelsius)?.stringValue = "82"
-        controller.saveHook()
-        expect(controller.savingHook, "the save is in flight")
-        expect(controller.editorHook(.startCelsius)?.isEnabled == true
-               && controller.stepperHook(.startCelsius)?.isEnabled == true
+        reopened.reload()
+        reopened.editorHook(.startCelsius)?.stringValue = "82"
+        reopened.saveHook()
+        expect(reopened.savingHook, "the save is in flight")
+        expect(reopened.editorHook(.startCelsius)?.isEnabled == true
+               && reopened.stepperHook(.startCelsius)?.isEnabled == true
                && save()?.isEnabled == true,
                "a save in flight must not disable the form under the user")
         // Typed after the click, while the write is running.
-        controller.editorHook(.minimumHoldSeconds)?.stringValue = "240"
+        reopened.editorHook(.minimumHoldSeconds)?.stringValue = "240"
         // A repeat click on the same in-flight save.
-        controller.editorHook(.recoveryCelsius)?.stringValue = "55"
-        controller.saveHook()
+        reopened.editorHook(.recoveryCelsius)?.stringValue = "55"
+        reopened.saveHook()
         drain()
         expect(stored() == ThermalSettings(startCelsius: 82, recoveryCelsius: 66, minimumHoldSeconds: 180),
                "the click that was in flight is the only write (got \(String(describing: stored())))")
-        expect(controller.editorHook(.minimumHoldSeconds)?.stringValue == "240"
-               && controller.editorHook(.recoveryCelsius)?.stringValue == "55",
+        expect(reopened.editorHook(.minimumHoldSeconds)?.stringValue == "240"
+               && reopened.editorHook(.recoveryCelsius)?.stringValue == "55",
                "text typed during the save is kept, not replaced by the stored file")
-        expect(controller.editorHook(.startCelsius)?.stringValue == "82",
+        expect(reopened.editorHook(.startCelsius)?.stringValue == "82",
                "an untouched field shows what was stored")
-        expect(!controller.statusTextHook.contains("busy"),
-               "a repeat click is ignored, not reported as a collision (got \(controller.statusTextHook))")
-        expect(!controller.savingHook, "the window is idle again once the write finished")
+        expect(!reopened.statusTextHook.contains("busy"),
+               "a repeat click is ignored, not reported as a collision (got \(reopened.statusTextHook))")
+        expect(!reopened.savingHook, "the window is idle again once the write finished")
+        expect(closes == 1 && opened === reopened && reopened.window?.isVisible == true,
+               "unsaved text typed during the write keeps the window open instead of discarding it")
 
         // The status area is sized up front, so reporting a result never moves
         // the path or the buttons underneath it.
+        guard let reopenedWindow = reopened.window else {
+            expect(false, "the reopened window was not created")
+            return
+        }
         func actionsOrigin() -> NSPoint {
-            guard let button = save(), let content = window.contentView else { return .zero }
+            guard let button = save(), let content = reopenedWindow.contentView else { return .zero }
             content.layoutSubtreeIfNeeded()
             return content.convert(button.bounds, from: button).origin
         }
         func statusHeight() -> CGFloat {
-            window.contentView?.layoutSubtreeIfNeeded()
-            return controller.statusFrameHook.height
+            reopenedWindow.contentView?.layoutSubtreeIfNeeded()
+            return reopened.statusFrameHook.height
         }
-        controller.reload()
+        reopened.reload()
         let restingOrigin = actionsOrigin()
         let restingHeight = statusHeight()
-        controller.editorHook(.startCelsius)?.stringValue = "95"
-        controller.saveHook()
+        reopened.editorHook(.startCelsius)?.stringValue = "95"
+        reopened.saveHook()
         drain()
-        expect(controller.statusIsErrorHook, "the rejection is reported")
+        expect(reopened.statusIsErrorHook, "the rejection is reported")
         expect(actionsOrigin() == restingOrigin,
                "an error message must not move the buttons (\(actionsOrigin()) vs \(restingOrigin))")
         expect(statusHeight() == restingHeight,
                "a one-line error must not shrink the status area (\(statusHeight()) vs \(restingHeight))")
-        if let editor = controller.editorHook(.startCelsius) {
-            controller.controlTextDidChange(
+        if let editor = reopened.editorHook(.startCelsius) {
+            reopened.controlTextDidChange(
                 Notification(name: NSControl.textDidChangeNotification, object: editor))
         }
-        expect(controller.statusTextHook.isEmpty, "typing clears a result that no longer describes the fields")
+        expect(reopened.statusTextHook.isEmpty, "typing clears a result that no longer describes the fields")
         expect(actionsOrigin() == restingOrigin,
                "clearing the message must not move the buttons either (\(actionsOrigin()) vs \(restingOrigin))")
         expect(statusHeight() == restingHeight,
                "an empty status area keeps its reserved height (\(statusHeight()) vs \(restingHeight))")
-        controller.editorHook(.startCelsius)?.stringValue = "84"
-        controller.saveHook()
+        // The longest message this window shows, reported while it stays open:
+        // the text typed during the write is what holds it there.
+        reopened.editorHook(.startCelsius)?.stringValue = "84"
+        reopened.saveHook()
+        reopened.editorHook(.minimumHoldSeconds)?.stringValue = "200"
         drain()
-        expect(!controller.statusIsErrorHook && controller.statusTextHook.contains("Saved"), "the save is reported")
+        expect(!reopened.statusIsErrorHook && reopened.statusTextHook.contains("Saved"), "the save is reported")
         expect(statusHeight() == restingHeight,
                "the longest message fits the reserved height (\(statusHeight()) vs \(restingHeight))")
         expect(actionsOrigin() == restingOrigin,
                "a long success message must not move the buttons (\(actionsOrigin()) vs \(restingOrigin))")
 
         // Closing releases the window: the owner's reference is the only one.
-        weak let released = controller
-        controller.close()
+        weak let released = reopened
+        reopened.close()
         drain()
-        expect(closes == 1 && opened == nil, "closing the window releases the controller")
+        expect(closes == 2 && opened == nil, "closing the window releases the controller")
         expect(released == nil || !(released?.window?.isVisible ?? false),
                "a closed Settings window keeps nothing on screen")
         present()
@@ -406,6 +445,10 @@ enum SettingsChecks {
         capture(controller, to: directory + "/settings-before-save.png")
         controller.saveHook()
         capture(controller, to: directory + "/settings-saving.png", settle: false)
+        // Typed while the write was in flight. That text was never saved, so the
+        // window keeps it and stays open — the one state in which a completed
+        // save is still on screen, since Save and Close otherwise dismisses it.
+        controller.editorHook(.minimumHoldSeconds)?.stringValue = "240"
         drain()
         capture(controller, to: directory + "/settings-saved.png")
         // An operation long enough for the window to report it.

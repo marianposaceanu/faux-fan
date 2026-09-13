@@ -35,6 +35,67 @@ struct MenuChecks {
         if !captured { print("FAIL: no native menu window was captured") }
     }
 
+    /// Window-only capture of the status-item icon in each of its states, drawn
+    /// by real `NSImageView`s from the very images the status item is given, so
+    /// the template rendering and the Low Power orange can be inspected as AppKit
+    /// draws them. Nothing else on screen is recorded.
+    @MainActor static func captureIcons(to file: String) {
+        let states: [(String, NSImage)] = [
+            ("Automation paused", StatusMenu.icon(enabled: false)),
+            ("Automation enabled", StatusMenu.icon(enabled: true)),
+            ("Cooling · Low Power Mode", StatusMenu.icon(enabled: true, lowPowerActive: true)),
+            ("Paused · Low Power Mode", StatusMenu.icon(enabled: false, lowPowerActive: true)),
+        ]
+        // Each state is shown over a light and a dark backdrop in the matching
+        // appearance, because a template icon takes its colour from whichever
+        // menu bar it lands in.
+        func well(_ image: NSImage, dark: Bool) -> NSView {
+            let view = NSImageView(image: image)
+            // The compact status item's own size, so clipping would show here.
+            view.widthAnchor.constraint(equalToConstant: 18).isActive = true
+            view.heightAnchor.constraint(equalToConstant: 18).isActive = true
+            let box = NSBox()
+            box.boxType = .custom
+            box.borderWidth = 0
+            box.cornerRadius = 4
+            box.fillColor = dark ? NSColor(white: 0.13, alpha: 1) : NSColor(white: 0.95, alpha: 1)
+            box.contentViewMargins = NSSize(width: 6, height: 6)
+            box.contentView = view
+            box.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            return box
+        }
+        let rows = states.map { state -> NSView in
+            let row = NSStackView(views: [well(state.1, dark: false), well(state.1, dark: true),
+                                          NSTextField(labelWithString: state.0)])
+            row.orientation = .horizontal
+            row.alignment = .centerY
+            row.spacing = 12
+            return row
+        }
+        let content = NSStackView(views: rows)
+        content.orientation = .vertical
+        content.alignment = .leading
+        content.spacing = 10
+        content.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.title = "Menu-bar icon states"
+        window.isReleasedWhenClosed = false
+        window.contentView = content
+        content.layoutSubtreeIfNeeded()
+        window.setContentSize(content.fittingSize)
+        window.orderFront(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        guard let frame = window.contentView?.superview else { return }
+        frame.display()
+        guard let representation = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) else { return }
+        frame.cacheDisplay(in: frame.bounds, to: representation)
+        guard let data = representation.representation(using: .png, properties: [:]),
+              (try? data.write(to: URL(fileURLWithPath: file))) != nil else { return }
+        print("wrote \(file)")
+        window.close()
+    }
+
     @MainActor static func main() {
         _ = NSApplication.shared
         let model = Monitor(preview: true)
@@ -48,6 +109,7 @@ struct MenuChecks {
         if let index = CommandLine.arguments.firstIndex(of: "--screenshot"),
            CommandLine.arguments.indices.contains(index + 1) {
             NSApp.setActivationPolicy(.accessory)
+            captureIcons(to: CommandLine.arguments[index + 1] + "/menu-bar-icons.png")
             capture(menu, to: CommandLine.arguments[index + 1] + "/menu.png")
             exit(0)
         }
@@ -81,8 +143,42 @@ struct MenuChecks {
         expect(StatusMenu.symbol("gearshape", "Settings") != nil,
                "the symbols must resolve on the deployment target")
 
-        let normalIcon = StatusMenu.icon(lowPowerActive: false)
-        let coolingIcon = StatusMenu.icon(lowPowerActive: true)
+        // The status item draws the same stock snowflake the automation item
+        // carries, and reports a paused automation by badging that snowflake
+        // with a small stock pause glyph rather than drawn artwork.
+        let pausedIcon = StatusMenu.icon(enabled: false)
+        let enabledIcon = StatusMenu.icon(enabled: true)
+        let coolingIcon = StatusMenu.icon(enabled: true, lowPowerActive: true)
+        let pausedCoolingIcon = StatusMenu.icon(enabled: false, lowPowerActive: true)
+        for name in [StatusMenu.coolingSymbolName, StatusMenu.pausedBadgeSymbolName] {
+            expect(NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil,
+                   "\(name) must resolve on the macOS 13 deployment target")
+        }
+        expect(StatusMenu.coolingSymbolName == "snowflake"
+               && StatusMenu.pausedBadgeSymbolName == "pause.fill",
+               "Both icon states are built from stock symbols, not drawn artwork")
+        expect(enabledIcon.tiffRepresentation
+               == NSImage(systemSymbolName: StatusMenu.coolingSymbolName, accessibilityDescription: nil)?
+                   .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: StatusMenu.iconPointSize,
+                                                                        weight: .regular))?.tiffRepresentation,
+               "Enabled automation is the plain stock snowflake, unmodified")
+        expect(StatusMenu.badgeDiameter < StatusMenu.iconPointSize && StatusMenu.badgeClearance > 0,
+               "The pause badge stays smaller than the snowflake and keeps its own clearance")
+        expect(menu.item(withTitle: "Enable automatic cooling…")?.image?.tiffRepresentation
+               == StatusMenu.symbol(StatusMenu.coolingSymbolName, "Automatic cooling")?.tiffRepresentation,
+               "The icon and Enable automatic cooling use one symbol")
+        expect(pausedIcon.tiffRepresentation != enabledIcon.tiffRepresentation,
+               "Paused and enabled automation must be told apart in the menu bar")
+        expect(enabledIcon.tiffRepresentation != coolingIcon.tiffRepresentation,
+               "An active Low Power Mode is distinct from plain enabled automation")
+        expect(pausedIcon.accessibilityDescription?.contains("paused") == true
+               && enabledIcon.accessibilityDescription?.contains("enabled") == true,
+               "VoiceOver is told which state the icon shows")
+        expect([pausedIcon, enabledIcon, coolingIcon, pausedCoolingIcon]
+                .allSatisfy { $0.size.width <= 18 && $0.size.height <= 18 },
+               "Every icon state fits the compact 18pt status item")
+        expect(pausedIcon.size == enabledIcon.size,
+               "Badging the snowflake must not change the status item's width")
         expect(menu.item(withTitle: "Show menu-bar icon")?.state == .on, "Visible UI exposes a checked icon setting")
         expect(menu.item(withTitle: "Stop cooling & quit")?.keyEquivalent == "q", "Quit explicitly stops the core")
         if let visibility = menu.item(withTitle: "Show menu-bar icon") {
@@ -97,9 +193,14 @@ struct MenuChecks {
         if let settingsItem { menu.performActionForItem(at: menu.index(of: settingsItem)) }
         expect(settingsRequests == 1 && !model.enabled && !model.ownsLowPower,
                "Opening Settings is a UI action, not a thermal or power change")
-        expect(normalIcon.isTemplate, "Normal mode uses native monochrome rendering")
-        expect(!coolingIcon.isTemplate, "Low Power Mode preserves the orange image color")
-        expect(normalIcon.size == coolingIcon.size, "Power mode changes do not change icon spacing")
+        expect(pausedIcon.isTemplate && enabledIcon.isTemplate, "Normal mode uses native monochrome rendering")
+        expect(!coolingIcon.isTemplate && !pausedCoolingIcon.isTemplate,
+               "Low Power Mode preserves the orange image color in either automation state")
+        expect(pausedCoolingIcon.tiffRepresentation != coolingIcon.tiffRepresentation,
+               "The pause badge stays visible while Low Power Mode is on")
+        expect(pausedCoolingIcon.accessibilityDescription?.contains("paused") == true,
+               "The composited paused icon keeps its VoiceOver description")
+        expect(enabledIcon.size == coolingIcon.size, "Power mode changes do not change icon spacing")
         expect(model.menuVisible && model.nextPollInterval == 5, "Menu opening selects live cadence")
         expect(model.pollTolerance == 0.3, "Visible menu keeps a small timer tolerance")
         model.busy = true

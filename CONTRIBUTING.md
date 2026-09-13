@@ -40,7 +40,7 @@ directory="$(mktemp -d)"
 .build/checks/settings-checks --preview-core-socket "$directory/absent.sock" --screenshot "$directory"
 ```
 
-`Tests/MenuChecks.swift --screenshot <directory>` does the same for the status menu: it pops the menu up natively and caches that menu window alone into `menu.png`, so item images and title alignment can be inspected as macOS actually draws them.
+`Tests/MenuChecks.swift --screenshot <directory>` does the same for the status menu: it pops the menu up natively and caches that menu window alone into `menu.png`, so item images and title alignment can be inspected as macOS actually draws them. It also writes `menu-bar-icons.png`, a window of real `NSImageView`s holding the very images the status item is given, so the paused, enabled and Low Power states of the menu-bar icon can be compared at the item's own 18pt size, each shown over a light and a dark backdrop in the matching appearance.
 
 ```sh
 .build/checks/menu-checks --screenshot "$directory"
