@@ -49,8 +49,9 @@ private func decodeChecks() throws {
     rejects(#"{"minimum-hold-seconds": [120]}"#, containing: "not a quoted string", "an array is not a duration")
 
     // Ranges. Values are rejected, never clamped.
-    rejects(#"{"start-celsius": 95}"#, containing: "between 50 and 90", "above the immediate threshold")
-    rejects(#"{"start-celsius": 49}"#, containing: "between 50 and 90", "below the start range")
+    rejects(#"{"start-celsius": 95}"#, containing: "between 40 and 90", "above the immediate threshold")
+    rejects(#"{"start-celsius": 39}"#, containing: "between 40 and 90", "below the start range")
+    rejects(#"{"start-celsius": 39.9}"#, containing: "between 40 and 90", "just below the start range")
     rejects(#"{"recovery-celsius": 29}"#, containing: "between 30 and 85", "below the recovery range")
     rejects(#"{"minimum-hold-seconds": 59}"#, containing: "between 60 and 600", "below the hold range")
     rejects(#"{"minimum-hold-seconds": 601}"#, containing: "between 60 and 600", "above the hold range")
@@ -60,6 +61,10 @@ private func decodeChecks() throws {
     expect(
         try CoreConfig.decode(Data(#"{"minimum-hold-seconds": 600}"#.utf8)).minimumHoldSeconds == 600,
         "the hold bounds are inclusive")
+    expect(
+        try CoreConfig.decode(Data(#"{"start-celsius": 40, "recovery-celsius": 35}"#.utf8))
+            == ThermalSettings(startCelsius: 40, recoveryCelsius: 35, minimumHoldSeconds: 120),
+        "40°C is the lowest accepted arming threshold, with recovery five degrees below it")
 
     // Cross-field.
     rejects(
@@ -68,6 +73,9 @@ private func decodeChecks() throws {
     rejects(
         #"{"start-celsius": 80, "recovery-celsius": 85}"#, containing: "at least 5°C below",
         "recovery above arming would rearm immediately")
+    rejects(
+        #"{"start-celsius": 40, "recovery-celsius": 35.1}"#, containing: "at least 5°C below",
+        "the separation still holds at the bottom of the widened start range")
     expect(
         try CoreConfig.decode(Data(#"{"start-celsius": 80, "recovery-celsius": 75}"#.utf8)).recoveryCelsius == 75,
         "exactly five degrees of separation is allowed")

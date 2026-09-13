@@ -18,7 +18,7 @@ struct ThermalSettings: Equatable, Sendable {
 
     /// Conservative bounds, not a thermal certification: they keep the configured
     /// policy inside the band this project has actually been exercised in.
-    static let startRange = 50.0...90.0
+    static let startRange = 40.0...90.0
     static let recoveryRange = 30.0...85.0
     static let holdRange = 60.0...600.0
     /// Recovery must stay clearly below arming so a cycle cannot immediately rearm.

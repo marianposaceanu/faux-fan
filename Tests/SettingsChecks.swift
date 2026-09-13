@@ -63,9 +63,11 @@ enum SettingsChecks {
         rejects(draft, containing: "needs a value", "an empty field is not a silent default")
 
         draft[.startCelsius] = "95"
-        rejects(draft, containing: "between 50 and 90", "a value above the range is rejected, never clamped")
-        draft[.startCelsius] = "49"
-        rejects(draft, containing: "between 50 and 90", "a value below the range is rejected")
+        rejects(draft, containing: "between 40 and 90", "a value above the range is rejected, never clamped")
+        draft[.startCelsius] = "39"
+        rejects(draft, containing: "between 40 and 90", "a value below the range is rejected")
+        draft[.startCelsius] = "39.9"
+        rejects(draft, containing: "between 40 and 90", "a value just below the range is rejected too")
         draft = SettingsDraft()
         draft[.minimumHoldSeconds] = "601"
         rejects(draft, containing: "between 60 and 600", "the hold range is enforced from the window too")
@@ -83,6 +85,16 @@ enum SettingsChecks {
         draft[.startCelsius] = "90"
         draft[.recoveryCelsius] = "85"
         expect((try? draft.settings())?.recoveryCelsius == 85, "exactly five degrees of separation is allowed")
+
+        // The bottom of the range, where the separation rule has the least room.
+        draft = SettingsDraft()
+        draft[.startCelsius] = "40"
+        draft[.recoveryCelsius] = "35"
+        expect((try? draft.settings())
+               == ThermalSettings(startCelsius: 40, recoveryCelsius: 35, minimumHoldSeconds: 120),
+               "40°C is accepted as the lowest arming threshold, with recovery five degrees below it")
+        draft[.recoveryCelsius] = "35.1"
+        rejects(draft, containing: "at least 5°C below", "the separation still holds at the bottom of the range")
     }
 
     // MARK: - Store
@@ -243,13 +255,58 @@ enum SettingsChecks {
         expect(!SettingsWindowController.closesAfterSave(.savedAndApplied, edited: true),
                "text typed during the write is never discarded by closing")
 
+        // Ending editing is not saving. `NSTextField(string:)` sends its action
+        // when editing merely ends, so with the editors wired to Save and Close
+        // a Tab or a click into another row wrote the whole tuple and dismissed
+        // the window under the user. The fixture drives the window's real field
+        // editor, so these are the transitions AppKit itself performs.
+        expect(controller.editorHook(.startCelsius)?.cell?.sendsActionOnEndEditing == false,
+               "the end of editing must not be treated as a save")
+        let untouched = fileText()
+        func edit(_ field: ThermalSettings.Field, to text: String) -> NSTextView? {
+            guard let editor = controller.editorHook(field) else { return nil }
+            window.makeFirstResponder(editor)
+            drain()
+            guard let fieldEditor = window.firstResponder as? NSTextView else { return nil }
+            fieldEditor.selectAll(nil)
+            fieldEditor.insertText(text, replacementRange: fieldEditor.selectedRange())
+            drain()
+            return fieldEditor
+        }
+        if let fieldEditor = edit(.startCelsius, to: "82") {
+            expect(controller.editorHook(.startCelsius)?.stringValue == "82", "the field editor typed into the row")
+            fieldEditor.insertTab(nil)
+            drain()
+        } else {
+            expect(false, "the start row did not begin editing")
+        }
+        expect(fileText() == untouched, "tabbing out of a field must not write the settings file")
+        expect(closes == 0 && opened === controller && window.isVisible,
+               "tabbing out of a field must not dismiss the window")
+        expect(controller.editorHook(.startCelsius)?.stringValue == "82",
+               "the typed text is kept across the focus change")
+        // A click into another row: the same end of editing, without the key view loop.
+        _ = edit(.recoveryCelsius, to: "64")
+        window.makeFirstResponder(controller.editorHook(.minimumHoldSeconds))
+        drain()
+        expect(fileText() == untouched, "clicking into another row must not write the settings file")
+        expect(closes == 0 && opened === controller && window.isVisible,
+               "clicking into another row must not dismiss the window")
+        expect(controller.editorHook(.recoveryCelsius)?.stringValue == "64", "that row keeps its typed text too")
+        // Focus leaving the form entirely, as it does when the window resigns key.
+        window.makeFirstResponder(nil)
+        drain()
+        expect(fileText() == untouched, "focus leaving the form must not write the settings file")
+        expect(closes == 0 && opened === controller && window.isVisible,
+               "focus leaving the form must not dismiss the window")
+
         // Validation: the draft survives, the file is untouched, and a window
         // that saved nothing must not dismiss itself.
         let before = fileText()
         controller.editorHook(.startCelsius)?.stringValue = "95"
         controller.saveHook()
         drain()
-        expect(controller.statusIsErrorHook && controller.statusTextHook.contains("between 50 and 90"),
+        expect(controller.statusIsErrorHook && controller.statusTextHook.contains("between 40 and 90"),
                "an out-of-range value is reported (got \(controller.statusTextHook))")
         expect(controller.editorHook(.startCelsius)?.stringValue == "95", "the rejected draft is retained as typed")
         expect(fileText() == before, "a rejected draft never reaches the file")
@@ -414,6 +471,29 @@ enum SettingsChecks {
         expect(opened != nil && opened !== first, "reopening creates a fresh window")
         opened?.close()
         drain()
+
+        // Return in a field is still a deliberate submit — the one keyboard path
+        // that saves, and it closes the window exactly as the button does.
+        _ = try SettingsStore.save(ThermalSettings(startCelsius: 84, recoveryCelsius: 66, minimumHoldSeconds: 180))
+        let submitting = present()
+        guard let submittingWindow = submitting.window else {
+            expect(false, "the window for the Return check was not created")
+            return
+        }
+        submittingWindow.makeFirstResponder(submitting.editorHook(.startCelsius))
+        drain()
+        if let fieldEditor = submittingWindow.firstResponder as? NSTextView {
+            fieldEditor.selectAll(nil)
+            fieldEditor.insertText("78", replacementRange: fieldEditor.selectedRange())
+            fieldEditor.insertNewline(nil)
+            drain()
+        } else {
+            expect(false, "the start row did not begin editing for the Return check")
+        }
+        expect(stored() == ThermalSettings(startCelsius: 78, recoveryCelsius: 66, minimumHoldSeconds: 180),
+               "Return in a field saves the draft (got \(String(describing: stored())))")
+        expect(opened == nil && !submittingWindow.isVisible,
+               "a save in force submitted with Return dismisses the window too")
     }
 
     // MARK: - Screenshots
@@ -451,6 +531,21 @@ enum SettingsChecks {
         controller.editorHook(.minimumHoldSeconds)?.stringValue = "240"
         drain()
         capture(controller, to: directory + "/settings-saved.png")
+        // Editing that merely ended: typed into the start row through the real
+        // field editor, then tabbed out. The window is still open, the text is
+        // still there, and nothing was saved.
+        _ = try SettingsStore.save(.defaults)
+        controller.reload()
+        controller.window?.makeFirstResponder(controller.editorHook(.startCelsius))
+        drain()
+        if let fieldEditor = controller.window?.firstResponder as? NSTextView {
+            fieldEditor.selectAll(nil)
+            fieldEditor.insertText("40", replacementRange: fieldEditor.selectedRange())
+            drain()
+            fieldEditor.insertTab(nil)
+        }
+        capture(controller, to: directory + "/settings-focus-moved.png")
+        controller.reload()
         // An operation long enough for the window to report it.
         monitor.busy = true
         drain(SettingsWindowController.busyDelaySeconds + 0.2)

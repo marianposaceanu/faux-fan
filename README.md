@@ -97,7 +97,7 @@ Three thermal values are configurable. Everything else — the arming debounce, 
 
 | Setting | Default | Range | Notes |
 | --- | ---: | --- | --- |
-| `start-celsius` | 80 | 50–90 | Arms cooling above this temperature. |
+| `start-celsius` | 80 | 40–90 | Arms cooling above this temperature. |
 | `recovery-celsius` | 70 | 30–85 | Restores normal power below this temperature. Must be at least 5°C below `start-celsius`. |
 | `minimum-hold-seconds` | 120 | 60–600 | Shortest cooling cycle. |
 
@@ -141,6 +141,7 @@ There is deliberately **no file watcher and no polling**: the file changes almos
 **Settings… (⌘,)** in the menu opens a standard titled, closable window with one row per setting — a text field, a stepper, and the field's range — plus the file's path, a result line, **Restore Defaults…**, **Reveal Settings File**, and **Save and Close**. It edits the same file through the same `CoreConfig` API the core and CLI use, so there is no second copy of the format, the bounds, the lock, or the atomic write.
 
 - **Save and Close writes all three values as one atomic replacement.** Saving field by field could be rejected halfway and leave a combination nobody asked for — a lowered `start-celsius` momentarily less than 5°C from the stored `recovery-celsius` — so the window always hands over the whole tuple.
+- **Moving between fields never saves.** Tab, a click into another row, or focus leaving the window ends editing without writing anything and keeps the text as typed; only Return in a field and **Save and Close** submit the draft.
 - **Values are validated before anything is written**, with the same messages the CLI produces, and are **rejected rather than clamped**. A rejected draft is kept exactly as typed and the cursor returns to the field at fault; the file is not touched.
 - **Saving and applying are reported separately.** Saving never starts the core and never enables automation: a core that is already running is asked to re-read, and its reply updates the menu's effective values without any extra polling. If nothing is running, the window says the file was saved and will be read at the next start. If a running core did not take it, the window says the file was saved but the core is still using its previous values.
 - **The window closes only when the save is actually in force** — re-read by the running core, or stored with no core to read it. A rejected draft, and a save the running core did not apply, keep the window open with the reason on screen. **Restore Defaults…** always stays open on what it just repaired, and text typed while a write was in flight keeps the window open too: it was never saved, so dismissing the window would discard it silently.

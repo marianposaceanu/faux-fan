@@ -121,6 +121,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         editor.delegate = self
         editor.target = self
         editor.action = #selector(save)
+        // `NSTextField(string:)` also sends that action when editing merely ends,
+        // so tabbing or clicking into another field would save the whole tuple and
+        // dismiss the window under the user. Saving stays deliberate: Return in a
+        // field, or the Save and Close button.
+        editor.cell?.sendsActionOnEndEditing = false
         editor.setAccessibilityLabel(field.rawValue)
         editor.widthAnchor.constraint(equalToConstant: 64).isActive = true
         editors[field] = editor

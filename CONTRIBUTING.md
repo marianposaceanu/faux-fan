@@ -33,7 +33,7 @@ bash scripts/check.sh
 
 CI runs repository checks on Linux and hardware-independent Swift tests plus unsigned Debug/Release builds on an Apple Silicon macOS runner. Python exercises the isolated core's socket/lifecycle contract. Failures retain diagnostic logs for seven days. Actions are pinned to commit hashes; Dependabot proposes weekly updates. Private-repository Actions usage counts against the owner's plan.
 
-For hardware checks use `bash scripts/check.sh --sensors` (read-only). For UI changes, inspect the native menu using the documented preview fixtures. `Tests/SettingsChecks.swift` also renders the Settings window with `--screenshot <directory>`, which writes `settings-default.png`, the three states of a save (`settings-before-save.png`, `settings-saving.png`, `settings-saved.png`), `settings-busy.png` and `settings-invalid.png` by caching the window's own display — window-only, so no screen recording and no other window is captured. It needs the same fixture arguments as the checks:
+For hardware checks use `bash scripts/check.sh --sensors` (read-only). For UI changes, inspect the native menu using the documented preview fixtures. `Tests/SettingsChecks.swift` also renders the Settings window with `--screenshot <directory>`, which writes `settings-default.png`, the three states of a save (`settings-before-save.png`, `settings-saving.png`, `settings-saved.png`), `settings-busy.png`, `settings-focus-moved.png` (typed into a row and tabbed out: still open, still unsaved) and `settings-invalid.png` by caching the window's own display — window-only, so no screen recording and no other window is captured. It needs the same fixture arguments as the checks:
 
 ```sh
 directory="$(mktemp -d)"
