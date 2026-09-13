@@ -226,8 +226,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     /// across the glyph, which is cramped at status-item size. The badge is a
     /// disc with the stock `pause.fill` symbol punched straight out of it, so
     /// the bars stay clear in the template state and in the Low Power orange
-    /// alike. Both symbols shipped in SF Symbols 4, which is this app's macOS 13
-    /// deployment target, so neither needs a fallback glyph.
+    /// alike. Both symbols shipped in SF Symbols 4, long before this app's
+    /// macOS 26 deployment target, so neither needs a fallback glyph.
     static let coolingSymbolName = "snowflake"
     static let pausedBadgeSymbolName = "pause.fill"
     /// Sized for the compact 18pt status item: the snowflake is 16 points high

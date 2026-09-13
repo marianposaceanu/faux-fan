@@ -161,7 +161,7 @@ struct MenuChecks {
         let pausedCoolingIcon = StatusMenu.icon(enabled: false, lowPowerActive: true)
         for name in [StatusMenu.coolingSymbolName, StatusMenu.pausedBadgeSymbolName] {
             expect(NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil,
-                   "\(name) must resolve on the macOS 13 deployment target")
+                   "\(name) must resolve on the macOS 26 deployment target")
         }
         expect(StatusMenu.coolingSymbolName == "snowflake"
                && StatusMenu.pausedBadgeSymbolName == "pause.fill",

@@ -18,7 +18,7 @@ settings=(Core/CoreConfig.swift FauxFan/SettingsStore.swift)
 # The core and its shared helpers are compiler-checked in Swift 6 language mode,
 # at the bundled core's deployment target so this catches the same code Xcode
 # builds. The AppKit UI target still builds in Swift 5 mode; its checks match it.
-strict=(-swift-version 6 -strict-concurrency=complete -target arm64-apple-macosx13.0)
+strict=(-swift-version 6 -strict-concurrency=complete -target arm64-apple-macosx26.0)
 legacy=(-swift-version 5)
 
 # Every test binary excludes real power writes at compile time.

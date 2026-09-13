@@ -61,7 +61,7 @@ if [[ -n "$profile" ]]; then
   notarized=yes
 fi
 {
-  printf 'Version: %s\nCommit: %s\nArchitecture: arm64\nMinimum macOS: 13\n' "$version" "$(git rev-parse HEAD)"
+  printf 'Version: %s\nCommit: %s\nArchitecture: arm64\nMinimum macOS: 26\n' "$version" "$(git rev-parse HEAD)"
   printf 'Signing: %s\nNotarized: %s\n' "$identity" "$notarized"
   xcodebuild -version
 } > "$output/build-info.txt"

@@ -132,7 +132,8 @@ enum CoreServer {
     }
 
     /// Kept as two bindings on purpose: collecting Dispatch source existentials
-    /// crashes Swift 6.3 IRGen when the deployment target is macOS 13.
+    /// crashed Swift 6.3 IRGen on the deployment target this code was written
+    /// for; the two bindings are kept rather than re-proving the crash is gone.
     private static func stopSource(
         _ number: Int32, queue: DispatchQueue, channel: AsyncStream<Void>.Continuation
     ) -> DispatchSourceSignal {

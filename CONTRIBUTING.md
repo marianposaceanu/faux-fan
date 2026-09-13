@@ -1,6 +1,6 @@
 # Contributing
 
-Requires Apple Silicon, macOS 13+, Xcode 16+, and Python 3 for repository checks. The app has no third-party runtime dependencies. Choose your own development signing team locally; do not commit personal Xcode state or credentials.
+Requires Apple Silicon, macOS 26+, Xcode 26+, and Python 3 for repository checks. The app has no third-party runtime dependencies. Choose your own development signing team locally; do not commit personal Xcode state or credentials.
 
 ## Conventional Commits
 
@@ -60,7 +60,7 @@ Performance claims between releases come from `scripts/measure-core.py`, which c
 python3 scripts/measure-core.py --baseline HEAD
 ```
 
-It archives the baseline revision's core sources out of Git, builds both sides with identical settings (`-swift-version 6 -strict-concurrency=complete -Osize -whole-module-optimization -target arm64-apple-macosx13.0 -D CORE_READ_ONLY`, matching `scripts/build-core.sh`), then runs three paired trials that alternate which revision goes first so drift in machine state falls on both sides equally. Each run enables automation, takes a 60-second hidden-mode window and a 30-second visible-mode window, each opened after a 20-second warmup. `--trials`, `--warmup`, `--hidden`, `--visible`, `--output` and `--keep-build` override the defaults; a default run takes about twenty minutes. Run it on a cool, idle, mains-stable Mac.
+It archives the baseline revision's core sources out of Git, builds both sides with identical settings (`-swift-version 6 -strict-concurrency=complete -Osize -whole-module-optimization -target arm64-apple-macosx26.0 -D CORE_READ_ONLY`, matching `scripts/build-core.sh`), then runs three paired trials that alternate which revision goes first so drift in machine state falls on both sides equally. Each run enables automation, takes a 60-second hidden-mode window and a 30-second visible-mode window, each opened after a 20-second warmup. `--trials`, `--warmup`, `--hidden`, `--visible`, `--output` and `--keep-build` override the defaults; a default run takes about twenty minutes. Run it on a cool, idle, mains-stable Mac.
 
 The baseline revision is compiled and executed, so pass only a ref you already trust in your own clone — never one fetched from an untrusted remote. The two revisions speak different IPC protocols (1 before the settings work, 2 after), so each side is driven by the test client that shipped with it. Only the `CORE_READ_ONLY` fixture runs: no power writes, no real settings file, no contact with an installed app or the live core. Every run gets its own socket and `FF_CONFIG_DIRECTORY`, and the temporary archived sources and binaries are deleted afterwards.
 

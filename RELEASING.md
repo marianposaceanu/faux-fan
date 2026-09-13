@@ -1,5 +1,11 @@
 # Releases
 
+## v0.4.0 private test
+
+Requires macOS 26 (Tahoe) or later and Xcode 26+ to build. Both the UI and headless core enforce the new minimum. CI and release packaging use native arm64 `macos-26` runners. Older tags retain their original compatibility requirements.
+
+Includes native Settings, Save and Close, state-specific snowflake icons, explicit cooling status, the focus-change/save fix, and the 40°C minimum configurable start temperature. Defaults remain 80°C / 70°C / 120 seconds. The release-to-release benchmark was attempted but refused measurement while Low Power Mode was active; no fresh performance comparison is claimed.
+
 ## v0.2.1 private test
 
 Includes the v0.2 CLI and JSON settings, configurable cooling thresholds and minimum hold, live reload, and repeatable CPU/RAM comparisons. Stop the old core before upgrading from v0.1.x: the IPC protocol changed to version 2. Defaults remain 80°C / 70°C / 120 seconds. Packages without distribution credentials remain ad-hoc signed and not notarized.

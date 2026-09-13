@@ -20,7 +20,7 @@ concurrency:
 jobs:
   package:
     name: Test and package
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 35
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
@@ -36,7 +36,10 @@ jobs:
           test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$TAG^{commit}")"
           git merge-base --is-ancestor HEAD origin/main
           test "$(uname -m)" = arm64
+          # This app targets macOS 26, so the runner's default Xcode must be 26+.
           echo "DEVELOPER_DIR=$(xcode-select -p)" >> "$GITHUB_ENV"
+          xcodebuild -version
+          test "$(xcodebuild -version | awk '/^Xcode / {split($2, v, "."); print v[1]}')" -ge 26
       - name: Run regression checks
         run: |
           python3 -m unittest discover -s Tests -p '*Tests.py'
@@ -75,7 +78,7 @@ jobs:
         run: |
           bash scripts/package.sh "$TAG"
           {
-            echo 'Requires a supported fanless Apple Silicon MacBook Air and macOS 13+.'
+            echo 'Requires a supported fanless Apple Silicon MacBook Air and macOS 26+.'
             echo
             if grep -q '^Notarized: yes$' "dist/$TAG/build-info.txt"; then
               echo 'Signed with Developer ID and notarized by Apple.'

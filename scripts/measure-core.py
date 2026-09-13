@@ -41,7 +41,7 @@ CORE_DIRECTORY = "Core"
 SWIFT_FLAGS = (
     "-swift-version", "6", "-strict-concurrency=complete",
     "-Osize", "-whole-module-optimization",
-    "-target", "arm64-apple-macosx13.0",
+    "-target", "arm64-apple-macosx26.0",
     "-D", "CORE_READ_ONLY",
 )
 

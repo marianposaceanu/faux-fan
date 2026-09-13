@@ -45,7 +45,7 @@ jobs:
 
   macos:
     name: macOS build and tests
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,8 +54,12 @@ jobs:
       - name: Inspect toolchain
         run: |
           test "$(uname -m)" = arm64
+          # The macos-26 image's default Xcode is 26.x; this app targets macOS 26
+          # and will not build with an older toolchain, so fail loudly rather than
+          # producing a confusing compile error if that default ever moves back.
           echo "DEVELOPER_DIR=$(xcode-select -p)" >> "$GITHUB_ENV"
           xcodebuild -version
+          test "$(xcodebuild -version | awk '/^Xcode / {split($2, v, "."); print v[1]}')" -ge 26
       - name: Test without hardware or privileges
         run: |
           mkdir -p .build/logs

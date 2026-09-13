@@ -39,8 +39,8 @@ Box-and-arrow style inspired by [ASCII Diagrams](https://asciidiagrams.github.io
 
 ## Run
 
-1. Open `FauxFan.xcodeproj` in Xcode 16 or newer.
-2. Select **FauxFan → My Mac** and Run (⌘R). Requires macOS 13+ and Apple Silicon. Xcode builds the UI and bundled Swift core using the project's configured signing identity.
+1. Open `FauxFan.xcodeproj` in Xcode 26 or newer.
+2. Select **FauxFan → My Mac** and Run (⌘R). Requires macOS 26 (Tahoe) or newer and Apple Silicon. Xcode builds the UI and bundled Swift core using the project's configured signing identity.
 3. Click the snowflake in the menu bar. Monitoring starts immediately.
 4. Choose **Enable automatic cooling**, review the permission explanation, and authorize once with an administrator account. Subsequent launches remember the automation setting.
 
@@ -160,7 +160,7 @@ The core is the authority on effective settings; the CLI and the UI only display
 
 ## Optional UI / headless mode
 
-- The menu-bar icon is the stock **snowflake** SF Symbol — the same one the **Enable automatic cooling** item carries. It is drawn plain while automation is enabled, and while it is paused the same snowflake carries a small **pause badge** in its lower-right corner: a disc with the stock `pause.fill` symbol punched out of it, over a transparent clearance ring so both marks stay legible once macOS flattens the template image to one colour. `snowflake.slash` is not used; its full-height stroke is cramped at status-item size. Both states are the same size, so the item's width never changes, and both turn **orange** while Low Power Mode is on. Both symbols ship with macOS 13, the deployment target. The icon follows the automation state as it is published, so a transition shows at once without any polling of its own.
+- The menu-bar icon is the stock **snowflake** SF Symbol — the same one the **Enable automatic cooling** item carries. It is drawn plain while automation is enabled, and while it is paused the same snowflake carries a small **pause badge** in its lower-right corner: a disc with the stock `pause.fill` symbol punched out of it, over a transparent clearance ring so both marks stay legible once macOS flattens the template image to one colour. `snowflake.slash` is not used; its full-height stroke is cramped at status-item size. Both states are the same size, so the item's width never changes, and both turn **orange** while Low Power Mode is on. Both symbols ship with macOS 26, the deployment target. The icon follows the automation state as it is published, so a transition shows at once without any polling of its own.
 - Uncheck **Show menu-bar icon**, then confirm **Hide icon**. The Swift/AppKit process exits completely; the core keeps the current automation setting and any owned cooling cycle. Hiding does not enable automation if it was paused.
 - Open **Faux Fan** again from Finder or Spotlight to show the icon and reconnect to the same core. Opening the UI does not reset its thermal policy.
 - The **Cooling policy** submenu and the minimum-hold line show the core's **effective** settings, never compiled defaults, so a configured core is described accurately. A staged minimum hold is labelled as pending.
@@ -184,7 +184,7 @@ The production implementation is entirely Swift:
 - `FauxFan/SystemAccess.swift`: AppleSMC, hardware allowlist, strict profile parsing, and bounded subprocesses. Unsafe pointers stay at OS/ABI boundaries; SMC fields use explicit wire offsets rather than Swift struct layout.
 - `FauxFan/CoreIPC.swift`: typed commands/snapshots with explicit encoding. **Protocol 2** (1,512 bytes) appends the effective settings, the staged hold, and any settings notice; every protocol-1 offset is preserved byte for byte. Clients read the 4-byte version header first, so a mismatched core produces the upgrade instruction instead of a receive timeout. Existing ownership preferences and sudoers permission are unchanged.
 
-The bundled core builds in **Swift 6 language mode with complete strict-concurrency checking**, while the AppKit UI remains in Swift 5 mode. Engine values and effect closures are Sendable. The shared SMC connection and metadata have explicit locking; their low-level mutable storage uses narrowly scoped `nonisolated(unsafe)` declarations behind that lock. This OS boundary is manually synchronized rather than actor-isolated. Both targets retain macOS 13 compatibility.
+The bundled core builds in **Swift 6 language mode with complete strict-concurrency checking**, while the AppKit UI remains in Swift 5 mode. Engine values and effect closures are Sendable. The shared SMC connection and metadata have explicit locking; their low-level mutable storage uses narrowly scoped `nonisolated(unsafe)` declarations behind that lock. This OS boundary is manually synchronized rather than actor-isolated. Both targets deploy to macOS 26, the minimum this app supports.
 
 ### Core memory and verification
 

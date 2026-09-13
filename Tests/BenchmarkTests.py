@@ -213,7 +213,7 @@ class ConfigurationTests(unittest.TestCase):
                 self.assertIn(flag, script)
         flags = " ".join(measure.SWIFT_FLAGS)
         self.assertIn("-Osize -whole-module-optimization", flags)
-        self.assertIn("-target arm64-apple-macosx13.0", flags)
+        self.assertIn("-target arm64-apple-macosx26.0", flags)
         self.assertIn("-D CORE_READ_ONLY", flags)
 
     def test_only_read_only_fixture_sources_are_built(self):

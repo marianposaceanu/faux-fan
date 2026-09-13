@@ -47,7 +47,7 @@ enum CoreCLI {
         }
     }
 
-    static let version = "0.3.3"
+    static let version = "0.4.0"
 
     static let usageText = """
         faux-fan-core \(CoreCLI.version) — control the Faux Fan cooling core.
