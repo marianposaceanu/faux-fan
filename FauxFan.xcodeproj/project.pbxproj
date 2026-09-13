@@ -6,7 +6,12 @@
 	objectVersion = 71;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		A00000000000000000000012 /* CoreConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000011 /* CoreConfig.swift */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXFileReference section */
+		A00000000000000000000011 /* CoreConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CoreConfig.swift; path = Core/CoreConfig.swift; sourceTree = "<group>"; };
 		A00000000000000000000006 /* Faux Fan.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Faux Fan.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -31,8 +36,17 @@
 			children = (
 				A00000000000000000000004 /* FauxFan */,
 				A00000000000000000000010 /* Core */,
+				A00000000000000000000013 /* Shared with the UI */,
 				A00000000000000000000003 /* Products */,
 			);
+			sourceTree = "<group>";
+		};
+		A00000000000000000000013 /* Shared with the UI */ = {
+			isa = PBXGroup;
+			children = (
+				A00000000000000000000011 /* CoreConfig.swift */,
+			);
+			name = "Shared with the UI";
 			sourceTree = "<group>";
 		};
 		A00000000000000000000003 /* Products */ = {
@@ -100,6 +114,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A00000000000000000000012 /* CoreConfig.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -155,7 +170,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Faux Fan";
 				INFOPLIST_KEY_LSUIElement = YES;
-				MARKETING_VERSION = 0.2.1;
+				MARKETING_VERSION = 0.3.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-framework",
@@ -179,7 +194,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Faux Fan";
 				INFOPLIST_KEY_LSUIElement = YES;
-				MARKETING_VERSION = 0.2.1;
+				MARKETING_VERSION = 0.3.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-framework",

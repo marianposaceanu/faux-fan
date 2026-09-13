@@ -29,13 +29,26 @@ python3 scripts/check-commits.py --range HEAD
 bash scripts/check.sh
 ```
 
-`scripts/check.sh` also builds and runs `Tests/ConfigChecks.swift` (settings format, validation, bounded reads, atomic writes, locking and lock timeout, fail-closed isolation, configurable policy) and the CLI half of `Tests/CoreIntegrationTests.py` (offline and live commands, exit codes, stale protocol, an unanswered socket). Every fixture points at its own settings directory through `FF_CONFIG_DIRECTORY`; a fixture build started without one has no settings location and refuses to write, so tests never touch `~/Library/Application Support/Faux Fan`.
+`scripts/check.sh` also builds and runs `Tests/ConfigChecks.swift` (settings format, validation, bounded reads, atomic writes, locking and lock timeout, fail-closed isolation, configurable policy), `Tests/SettingsChecks.swift` (the Settings window: reading the persisted file, draft validation, the atomic whole-tuple save, saving reported separately from applying, the explicit repair of a malformed file, and lazy creation/release on close) and the CLI half of `Tests/CoreIntegrationTests.py` (offline and live commands, exit codes, stale protocol, an unanswered socket). Every fixture points at its own settings directory through `FF_CONFIG_DIRECTORY`; a fixture build started without one has no settings location and refuses to write, so tests never touch `~/Library/Application Support/Faux Fan`.
 
 CI runs repository checks on Linux and hardware-independent Swift tests plus unsigned Debug/Release builds on an Apple Silicon macOS runner. Python exercises the isolated core's socket/lifecycle contract. Failures retain diagnostic logs for seven days. Actions are pinned to commit hashes; Dependabot proposes weekly updates. Private-repository Actions usage counts against the owner's plan.
 
-For hardware checks use `bash scripts/check.sh --sensors` (read-only). For UI changes, inspect the native menu using the documented preview fixtures. Never exercise real power writes or administrator setup as an automated test. Changes to the thermal policy, authorization, and ownership/restoration need explicit safety review.
+For hardware checks use `bash scripts/check.sh --sensors` (read-only). For UI changes, inspect the native menu using the documented preview fixtures. `Tests/SettingsChecks.swift` also renders the Settings window with `--screenshot <directory>`, which writes `settings-default.png`, the three states of a save (`settings-before-save.png`, `settings-saving.png`, `settings-saved.png`), `settings-busy.png` and `settings-invalid.png` by caching the window's own display — window-only, so no screen recording and no other window is captured. It needs the same fixture arguments as the checks:
+
+```sh
+directory="$(mktemp -d)"
+.build/checks/settings-checks --preview-core-socket "$directory/absent.sock" --screenshot "$directory"
+```
+
+`Tests/MenuChecks.swift --screenshot <directory>` does the same for the status menu: it pops the menu up natively and caches that menu window alone into `menu.png`, so item images and title alignment can be inspected as macOS actually draws them.
+
+```sh
+.build/checks/menu-checks --screenshot "$directory"
+``` Never exercise real power writes or administrator setup as an automated test. Changes to the thermal policy, authorization, and ownership/restoration need explicit safety review.
 
 Settings and CLI work has two extra rules. Checks must never read or write the real settings file: fixture builds honour `FF_CONFIG_DIRECTORY`, and every check points it at a temporary directory. And the CLI must stay a client — it sends existing socket commands and formats output. Any new thermal decision, sensor read, or `pmset` call belongs in the core, not in `Core/CoreCLI.swift`.
+
+The Settings window is a client too. `Core/CoreConfig.swift` — the one core file the app target compiles, through an explicit file reference in `FauxFan.xcodeproj` — stays the only place that knows the file's location, format, bounds, lock, and atomic write; `FauxFan/SettingsStore.swift` only assembles a draft and hands the whole tuple back. Do not restate a bound or a message in the UI, do not write the file from AppKit code, and keep saving separate from applying: saving must never start the core, enable automation, or claim that a running core picked up a change it did not.
 
 Adding a configurable setting is a deliberate decision, not a default. The three in `ThermalSettings` are configurable because they are the ones a user can reason about; the debounce, recovery window, polling cadences, rebound doubling, and ownership protections stay automatic so a settings file cannot assemble an unreviewed combination of safety rules. New settings need the same treatment as a policy change: explicit bounds, cross-field validation, rejection rather than clamping, and checks for how they apply to a cooling cycle already in flight.
 

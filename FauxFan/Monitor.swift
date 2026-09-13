@@ -153,6 +153,51 @@ final class Monitor: ObservableObject {
         }
     }
 
+    /// Saves all three settings in one atomic write, then asks a core that is
+    /// already running to re-read them. Deliberately not a thermal control: it
+    /// never starts the core, never enables automation, and never touches the
+    /// ownership journal or the sudoers permission.
+    func saveSettings(_ settings: ThermalSettings) async -> SettingsOutcome {
+        await store { try SettingsStore.save(settings) }
+    }
+
+    /// The explicit repair: replaces the file whatever state it is in.
+    func restoreDefaultSettings() async -> SettingsOutcome {
+        await store { try SettingsStore.restoreDefaults() }
+    }
+
+    private func store(_ write: @escaping @Sendable () throws -> ThermalSettings) async -> SettingsOutcome {
+        guard !preview else { return .notSaved("Preview builds do not write the settings file.") }
+        guard !busy else { return .notSaved("Faux Fan is busy with another operation. Try again in a moment.") }
+        busy = true
+        defer { busy = false; schedule() }
+        do { _ = try await Task.detached { try write() }.value } catch {
+            // The file was not modified, so nothing about the UI's view changed.
+            return .notSaved(describe(error))
+        }
+        do {
+            guard let snapshot = try await Task.detached(operation: { try CoreClient.requestIfRunning(.reloadConfig) }).value
+            else {
+                connected = false
+                return .savedCoreStopped
+            }
+            // The reply is the core's own effective state, so the menu's values
+            // refresh from this request instead of from extra hidden polling.
+            apply(snapshot)
+            guard snapshot.configNotice.isEmpty else { return .savedNotApplied(snapshot.configNotice) }
+            return .savedAndApplied
+        } catch {
+            // Saved, but nothing may be claimed about what the core is running.
+            self.error = describe(error)
+            connected = false
+            return .savedNotApplied(describe(error))
+        }
+    }
+
+    private func describe(_ error: Error) -> String {
+        (error as? CoreFailure)?.message ?? error.localizedDescription
+    }
+
     func hideInterface() async -> Bool {
         guard !busy else { return false }
         if preview { return true }

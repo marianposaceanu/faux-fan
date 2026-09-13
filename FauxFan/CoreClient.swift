@@ -14,6 +14,20 @@ enum CoreClient {
         catch let error as CoreFailure { throw PowerError.message(error.message) }
     }
 
+    /// Asks a core that is already listening, reporting a definite absence of one
+    /// — no socket, or one refused by a socket a crashed core left behind — as nil
+    /// rather than as a failure. Never launches a core: saving settings must not
+    /// become a way to start one. Every other outcome, including a socket that
+    /// times out or answers short, stays an error, because a core may well be
+    /// running and still cooling.
+    static func requestIfRunning(_ command: CoreCommand) throws -> CoreSnapshot? {
+        do { return try CoreIPC.request(command, path: fixtureSocket) }
+        catch let error as CoreFailure {
+            if error.kind == .noListener { return nil }
+            throw PowerError.message(error.message)
+        }
+    }
+
     static func connect() throws -> CoreSnapshot {
         if fixtureSocket != nil { return try request(.status) }
         if let snapshot = try? request(.status) { return snapshot }

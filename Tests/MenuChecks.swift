@@ -2,14 +2,55 @@ import AppKit
 
 @main
 struct MenuChecks {
+    /// Window-only capture of the real native menu: the menu is popped up the way
+    /// AppKit shows it, and only the menu's own window is cached into a bitmap, so
+    /// nothing else on screen is recorded.
+    @MainActor static func capture(_ menu: NSMenu, to file: String) {
+        // The timer only ever runs on the main actor, which is where the menu is
+        // tracking; the annotation is what says so in Swift 5 language mode.
+        nonisolated(unsafe) let tracked = menu
+        var captured = false
+        let timer = Timer(timeInterval: 0.6, repeats: false) { _ in
+            MainActor.assumeIsolated {
+                for window in NSApp.windows
+                where String(describing: type(of: window)).contains("Menu") && window.isVisible {
+                    guard let frame = window.contentView?.superview ?? window.contentView,
+                          let representation = frame.bitmapImageRepForCachingDisplay(in: frame.bounds)
+                    else { continue }
+                    frame.cacheDisplay(in: frame.bounds, to: representation)
+                    guard let data = representation.representation(using: .png, properties: [:]),
+                          (try? data.write(to: URL(fileURLWithPath: file))) != nil
+                    else { continue }
+                    print("wrote \(file) from \(type(of: window)) \(window.frame.size)")
+                    captured = true
+                }
+                tracked.cancelTracking()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .eventTracking)
+        RunLoop.main.add(timer, forMode: .default)
+        NSApp.activate(ignoringOtherApps: true)
+        menu.popUp(positioning: nil, at: NSPoint(x: 200, y: 600), in: nil)
+        timer.invalidate()
+        if !captured { print("FAIL: no native menu window was captured") }
+    }
+
     @MainActor static func main() {
         _ = NSApplication.shared
         let model = Monitor(preview: true)
         model.sample = TemperatureSample(values: ["Tp01": 48, "Te05": 44])
         model.settings = PowerSettings(battery: false, charger: false)
         var hideRequests = 0
-        let controller = StatusMenu(monitor: model) { hideRequests += 1 }
+        var settingsRequests = 0
+        let controller = StatusMenu(monitor: model, onHide: { hideRequests += 1 },
+                                    onSettings: { settingsRequests += 1 })
         let menu = controller.menu
+        if let index = CommandLine.arguments.firstIndex(of: "--screenshot"),
+           CommandLine.arguments.indices.contains(index + 1) {
+            NSApp.setActivationPolicy(.accessory)
+            capture(menu, to: CommandLine.arguments[index + 1] + "/menu.png")
+            exit(0)
+        }
         controller.menuWillOpen(menu)
         let originalTitles = menu.items.map(\.title)
         let originalEnabled = menu.items.map(\.isEnabled)
@@ -21,6 +62,25 @@ struct MenuChecks {
         }
         func drain() { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
 
+        // Every item that does something carries a stock symbol. AppKit decorates
+        // a terminate: item by itself, so without these the bottom section would
+        // be the only one whose titles are indented by an image column.
+        for title in ["CPU sensors", "Cooling policy", "Enable automatic cooling…",
+                      "Remove permission…", "Settings…", "Show menu-bar icon"] {
+            let image = menu.item(withTitle: title)?.image
+            expect(image != nil, "\(title) has no image, so its title falls out of line")
+            expect(image?.isTemplate == true, "\(title) must use native template rendering")
+        }
+        // AppKit puts its own glyph on a terminate: item as soon as it joins a
+        // menu, which is what pushed this section's titles out of line.
+        expect(menu.item(withTitle: "Stop cooling & quit")?.image != nil,
+               "AppKit is expected to supply the quit glyph itself")
+        expect(menu.item(withTitle: "Show menu-bar icon")?.image != nil
+               && menu.item(withTitle: "Show menu-bar icon")?.state == .on,
+               "the image and the checkmark stay separate columns")
+        expect(StatusMenu.symbol("gearshape", "Settings") != nil,
+               "the symbols must resolve on the deployment target")
+
         let normalIcon = StatusMenu.icon(lowPowerActive: false)
         let coolingIcon = StatusMenu.icon(lowPowerActive: true)
         expect(menu.item(withTitle: "Show menu-bar icon")?.state == .on, "Visible UI exposes a checked icon setting")
@@ -29,6 +89,14 @@ struct MenuChecks {
             menu.performActionForItem(at: menu.index(of: visibility))
         }
         expect(hideRequests == 1 && !model.enabled, "Hide routes to UI lifecycle, not thermal controls")
+        // The standard Settings item and its standard shortcut, opening a window
+        // rather than changing anything by itself.
+        let settingsItem = menu.item(withTitle: "Settings…")
+        expect(settingsItem?.keyEquivalent == "," && settingsItem?.keyEquivalentModifierMask == .command,
+               "Settings uses the standard Command-comma shortcut")
+        if let settingsItem { menu.performActionForItem(at: menu.index(of: settingsItem)) }
+        expect(settingsRequests == 1 && !model.enabled && !model.ownsLowPower,
+               "Opening Settings is a UI action, not a thermal or power change")
         expect(normalIcon.isTemplate, "Normal mode uses native monochrome rendering")
         expect(!coolingIcon.isTemplate, "Low Power Mode preserves the orange image color")
         expect(normalIcon.size == coolingIcon.size, "Power mode changes do not change icon spacing")

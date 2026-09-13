@@ -20,6 +20,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private let errorItem = NSMenuItem()
     private let automation = NSMenuItem()
     private let permission = NSMenuItem()
+    private let settingsItem = NSMenuItem()
     private let visibility = NSMenuItem()
     private let quit = NSMenuItem()
     private let sensors = NSMenu(title: "CPU sensors")
@@ -30,10 +31,12 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private let policyRecover = NSMenuItem()
     private let policyHold = NSMenuItem()
     private let onHide: () -> Void
+    private let onSettings: () -> Void
 
-    init(monitor: Monitor, onHide: @escaping () -> Void = {}) {
+    init(monitor: Monitor, onHide: @escaping () -> Void = {}, onSettings: @escaping () -> Void = {}) {
         self.monitor = monitor
         self.onHide = onHide
+        self.onSettings = onSettings
         super.init()
         menu.autoenablesItems = false
         menu.delegate = self
@@ -45,9 +48,11 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             menu.addItem(item)
         }
         let sensorItem = NSMenuItem(title: "CPU sensors", action: nil, keyEquivalent: "")
+        sensorItem.image = Self.symbol("thermometer", "CPU sensors")
         sensorItem.submenu = sensors
         menu.addItem(sensorItem)
         let policy = NSMenuItem(title: "Cooling policy", action: nil, keyEquivalent: "")
+        policy.image = Self.symbol("slider.horizontal.3", "Cooling policy")
         let details = NSMenu()
         details.autoenablesItems = false
         for item in [policyArm, policyImmediate, policyRecover, policyHold] {
@@ -57,22 +62,41 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         policy.submenu = details
         menu.addItem(policy)
         menu.addItem(.separator())
+        automation.image = Self.symbol("snowflake", "Automatic cooling")
         automation.target = self
         automation.action = #selector(toggleAutomation)
         menu.addItem(automation)
+        errorItem.image = Self.symbol("exclamationmark.triangle", "Needs attention")
         errorItem.target = self
         errorItem.action = #selector(showError)
         permission.title = "Remove permission…"
+        permission.image = Self.symbol("key", "Remove permission")
         permission.target = self
         permission.action = #selector(removePermission)
         menu.addItem(permission)
         menu.addItem(.separator())
+        // The standard macOS Settings item and its standard shortcut. Opening it
+        // creates the window; closing it releases it again.
+        settingsItem.title = "Settings…"
+        settingsItem.image = Self.symbol("gearshape", "Settings")
+        settingsItem.keyEquivalent = ","
+        settingsItem.keyEquivalentModifierMask = .command
+        settingsItem.target = self
+        settingsItem.action = #selector(showSettings)
+        menu.addItem(settingsItem)
         visibility.title = "Show menu-bar icon"
+        // The image and the checkmark are separate columns: the symbol names the
+        // action, the state still reports whether the icon is currently shown.
+        visibility.image = Self.symbol("menubar.rectangle", "Show menu-bar icon")
         visibility.state = .on
         visibility.target = self
         visibility.action = #selector(hideInterface)
         menu.addItem(visibility)
         quit.title = "Stop cooling & quit"
+        // No image here on purpose: AppKit draws its own glyph on a terminate:
+        // item and ignores one set here. The two items above carry symbols so
+        // this section's titles line up with the rest of the menu rather than
+        // being indented by that automatic glyph alone.
         quit.keyEquivalent = "q"
         quit.target = NSApplication.shared
         quit.action = #selector(NSApplication.terminate(_:))
@@ -176,11 +200,23 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     @objc private func toggleAutomation() { monitor.toggleAutomation() }
     @objc private func removePermission() { monitor.removePermission() }
     @objc private func hideInterface() { onHide() }
+    @objc private func showSettings() { onSettings() }
     @objc private func showError() {
         let alert = NSAlert()
         alert.messageText = "Faux Fan needs attention"
         alert.informativeText = monitor.error ?? "No current error."
         alert.runModal()
+    }
+
+    /// A stock SF Symbol, template-rendered so AppKit picks the menu's own
+    /// colour, size and highlight treatment. Every item that does something
+    /// carries one: macOS reserves the image column per section, so a section
+    /// where only some items have an image draws its titles out of line with
+    /// the rest of the menu.
+    static func symbol(_ name: String, _ description: String) -> NSImage? {
+        let image = NSImage(systemSymbolName: name, accessibilityDescription: description)
+        image?.isTemplate = true
+        return image
     }
 
     static func icon(lowPowerActive: Bool = false) -> NSImage {

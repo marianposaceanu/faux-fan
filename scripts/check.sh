@@ -11,6 +11,10 @@ shared=(FauxFan/SystemAccess.swift FauxFan/CoreIPC.swift FauxFan/ThermalPolicy.s
 runtime=(Core/CoreConfig.swift Core/CoolingEngine.swift Core/CoreRuntime.swift Core/CoreServer.swift)
 core=("${runtime[@]}" Core/CoreCLI.swift Core/Main.swift)
 ui=(FauxFan/PowerControl.swift FauxFan/Hardware.swift)
+# The settings file is shared: the core reads it, the CLI edits it, and the UI's
+# Settings window edits it through the same API. Xcode compiles Core/CoreConfig.swift
+# into the app target for the same reason.
+settings=(Core/CoreConfig.swift FauxFan/SettingsStore.swift)
 # The core and its shared helpers are compiler-checked in Swift 6 language mode,
 # at the bundled core's deployment target so this catches the same code Xcode
 # builds. The AppKit UI target still builds in Swift 5 mode; its checks match it.
@@ -54,13 +58,25 @@ xcrun swiftc "${strict[@]}" -Osize -whole-module-optimization -D CORE_READ_ONLY 
 xcrun swiftc "${legacy[@]}" -D CORE_READ_ONLY "${shared[@]}" Tests/CoreProbe.swift -o .build/checks/core-probe
 xcrun swiftc "${legacy[@]}" -D CORE_READ_ONLY "${shared[@]}" "${ui[@]}" Tests/Checks.swift -o .build/checks/checks
 .build/checks/checks "$@"
-xcrun swiftc "${legacy[@]}" -D CORE_READ_ONLY "${shared[@]}" "${ui[@]}" \
+xcrun swiftc "${legacy[@]}" -D CORE_READ_ONLY "${shared[@]}" "${ui[@]}" "${settings[@]}" \
   FauxFan/CoreClient.swift FauxFan/Monitor.swift FauxFan/StatusMenu.swift FauxFan/QuitFlow.swift \
   Tests/MenuChecks.swift -o .build/checks/menu-checks
 .build/checks/menu-checks
 
+# The native Settings window: reading the file, validating a draft, the atomic
+# whole-tuple save, the explicit repair, and lazy creation/release on close. The
+# fixture writes only inside its own temporary directory and is pointed at a
+# socket nothing is listening on, so it can neither reach the real settings file
+# nor contact a live core.
+xcrun swiftc "${legacy[@]}" -D CORE_READ_ONLY "${shared[@]}" "${ui[@]}" "${settings[@]}" \
+  FauxFan/CoreClient.swift FauxFan/Monitor.swift FauxFan/SettingsWindow.swift \
+  Tests/SettingsChecks.swift -o .build/checks/settings-checks
+settings_fixture="$(mktemp -d /tmp/ff-settings.XXXXXX)"
+.build/checks/settings-checks --preview-core-socket "$settings_fixture/absent.sock"
+rmdir "$settings_fixture"
+
 if [[ "${1:-}" == --sensors ]]; then
-  xcrun swiftc "${legacy[@]}" -D CORE_READ_ONLY "${shared[@]}" "${ui[@]}" \
+  xcrun swiftc "${legacy[@]}" -D CORE_READ_ONLY "${shared[@]}" "${ui[@]}" "${settings[@]}" \
     FauxFan/CoreClient.swift FauxFan/Monitor.swift FauxFan/QuitFlow.swift \
     Tests/CoreClientChecks.swift -o .build/checks/client-checks
   directory="$(mktemp -d /tmp/ff-client.XXXXXX)"

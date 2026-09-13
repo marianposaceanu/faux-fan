@@ -18,6 +18,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusMenu: StatusMenu!
     private var monitor: Monitor!
     private var powerObservation: AnyCancellable?
+    /// Created on first use and released when the window closes, so an app that
+    /// never opens Settings carries none of its cost.
+    private var settingsWindow: SettingsWindowController?
     private var leavingCoreRunning = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -47,7 +50,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .sink { [weak self] _ in self?.updatePowerIcon() }
         statusItem.button?.toolTip = "Faux Fan · CPU temperature & automatic cooling"
         statusItem.button?.setAccessibilityLabel("Faux Fan")
-        statusMenu = StatusMenu(monitor: monitor) { [weak self] in self?.hideInterface() }
+        statusMenu = StatusMenu(monitor: monitor, onHide: { [weak self] in self?.hideInterface() },
+                                onSettings: { [weak self] in self?.showSettings() })
         // NSStatusItem, not a manually positioned popover, anchors the native menu.
         statusItem.menu = statusMenu.menu
         monitor.start()
@@ -55,6 +59,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func updatePowerIcon() {
         statusItem.button?.image = StatusMenu.icon(lowPowerActive: monitor.lowPowerActive)
+    }
+
+    private func showSettings() {
+        if settingsWindow == nil {
+            settingsWindow = SettingsWindowController(monitor: monitor) { [weak self] in self?.settingsWindow = nil }
+        }
+        // An accessory app owns no menu bar of its own; activating is what brings
+        // the standard window forward and lets it take keyboard focus.
+        NSApp.activate(ignoringOtherApps: true)
+        settingsWindow?.present()
     }
 
     private func hideInterface() {
