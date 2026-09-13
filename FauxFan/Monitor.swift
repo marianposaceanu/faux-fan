@@ -45,9 +45,9 @@ final class Monitor: ObservableObject {
         if !hardware.supported { return "Unsupported hardware" }
         if error != nil { return "Needs attention" }
         if sample.hottest == nil { return "Waiting for CPU sensors" }
-        if ownsLowPower { return "Cooling down" }
+        if ownsLowPower { return "Active · cooling down" }
         if let settings, !settings.bothOff { return "Low Power Mode · managed by you" }
-        return enabled ? "Watching temperatures" : "Monitoring only"
+        return enabled ? "Watching temperatures" : "Paused · monitoring only"
     }
 
     init(preview: Bool = false) {

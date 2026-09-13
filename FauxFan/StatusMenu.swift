@@ -139,12 +139,12 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private func refresh() {
         let thermal = monitor.thermalSettings
         set(policyArm, \.title, "Enable: above \(ThermalSettings.number(thermal.startCelsius))°C for \(ThermalSettings.number(ThermalSettings.armingWindow)) seconds")
-        set(policyImmediate, \.title, "At \(ThermalSettings.number(ThermalSettings.immediateCelsius))°C: enable immediately")
+        set(policyImmediate, \.title, "Fixed safeguard: at \(ThermalSettings.number(ThermalSettings.immediateCelsius))°C or higher, skip the wait")
         set(policyRecover, \.title, "Recover: below \(ThermalSettings.number(thermal.recoveryCelsius))°C for \(ThermalSettings.number(ThermalSettings.recoveryWindow)) seconds")
         set(policyHold, \.title, holdSummary(thermal))
         set(temperature, \.title, "CPU temperature: " + (monitor.sample.hottest.map { String(format: "%.1f°C", $0) } ?? "Unavailable"))
         set(average, \.title, "CPU average: " + (monitor.sample.average.map { String(format: "%.1f°C", $0) } ?? "Unavailable"))
-        set(status, \.title, monitor.status)
+        set(status, \.title, "Cooling: " + monitor.status)
         set(power, \.title, "Low Power Mode: \(monitor.lowPowerActive ? "On" : "Off")")
         set(profiles, \.title, monitor.settings.map {
             "Battery: \($0.battery ? "Low" : "Normal") · Charger: \($0.charger ? "Low" : "Normal")"
@@ -183,7 +183,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private func holdSummary(_ thermal: ThermalSettings) -> String {
         let base = thermal.minimumHoldSeconds
         let unit = base.truncatingRemainder(dividingBy: 60) == 0
-            ? "\(ThermalSettings.number(base / 60)) minutes" : "\(ThermalSettings.number(base)) seconds"
+            ? "\(ThermalSettings.number(base / 60)) \(base == 60 ? "minute" : "minutes")" : "\(ThermalSettings.number(base)) seconds"
         let cap = ThermalSettings.number(thermal.maximumHoldSeconds / 60)
         var text = "Minimum hold: \(unit); up to \(cap) minutes on rebound"
         if monitor.pendingHold > 0 {

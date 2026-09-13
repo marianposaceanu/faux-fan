@@ -111,6 +111,13 @@ struct MenuChecks {
             NSApp.setActivationPolicy(.accessory)
             captureIcons(to: CommandLine.arguments[index + 1] + "/menu-bar-icons.png")
             capture(menu, to: CommandLine.arguments[index + 1] + "/menu.png")
+            model.enabled = true
+            model.policy = ThermalPolicy(settings: ThermalSettings(startCelsius: 56, recoveryCelsius: 50, minimumHoldSeconds: 60))
+            capture(menu, to: CommandLine.arguments[index + 1] + "/watching.png")
+            capture(menu.item(withTitle: "Cooling policy")!.submenu!, to: CommandLine.arguments[index + 1] + "/policy.png")
+            model.ownsLowPower = true
+            model.settings = PowerSettings(battery: true, charger: true)
+            capture(menu, to: CommandLine.arguments[index + 1] + "/cooling.png")
             exit(0)
         }
         controller.menuWillOpen(menu)
@@ -214,7 +221,7 @@ struct MenuChecks {
         drain()
         expect(menu.item(withTitle: "CPU temperature: 52.0°C") != nil, "Completed readings stay live")
         expect(menu.item(withTitle: "CPU average: 49.0°C") != nil, "Average updates in the same snapshot")
-        expect(menu.item(withTitle: "Monitoring only") != nil, "Status remains stable")
+        expect(menu.item(withTitle: "Cooling: Paused · monitoring only") != nil, "Status remains stable")
 
         var changes = 0
         let observer = NotificationCenter.default.addObserver(forName: NSMenu.didChangeItemNotification, object: menu, queue: nil) { _ in changes += 1 }
@@ -232,7 +239,7 @@ struct MenuChecks {
         model.settings = PowerSettings(battery: true, charger: true)
         model.busy = false
         drain()
-        expect(menu.item(withTitle: "Cooling down") != nil, "Real cooling transitions remain visible")
+        expect(menu.item(withTitle: "Cooling: Active · cooling down") != nil, "Real cooling transitions remain visible")
         expect(menu.item(withTitle: "Pause automation & restore")?.state == .on, "Automation action reflects completed transition")
         controller.menuDidClose(menu)
         expect(!model.menuVisible && model.nextPollInterval == 40, "Closing menu backs off owned cooling checks")
@@ -288,18 +295,26 @@ struct MenuChecks {
         // configured core must never be reported using the compiled defaults.
         controller.menuWillOpen(menu)
         func policyLabels() -> [String] { menu.item(withTitle: "Cooling policy")?.submenu?.items.map(\.title) ?? [] }
-        expect(policyLabels() == ["Enable: above 80°C for 6 seconds", "At 90°C: enable immediately",
+        expect(policyLabels() == ["Enable: above 80°C for 6 seconds", "Fixed safeguard: at 90°C or higher, skip the wait",
                                   "Recover: below 70°C for 45 seconds", "Minimum hold: 2 minutes; up to 10 minutes on rebound"],
                "Default policy labels match the documented defaults (got \(policyLabels()))")
         model.policy = ThermalPolicy(settings: ThermalSettings(startCelsius: 86, recoveryCelsius: 64, minimumHoldSeconds: 90))
         controller.menuWillOpen(menu)
-        expect(policyLabels() == ["Enable: above 86°C for 6 seconds", "At 90°C: enable immediately",
+        expect(policyLabels() == ["Enable: above 86°C for 6 seconds", "Fixed safeguard: at 90°C or higher, skip the wait",
                                   "Recover: below 64°C for 45 seconds", "Minimum hold: 90 seconds; up to 10 minutes on rebound"],
                "Configured thresholds must replace the hardcoded 80/70 labels (got \(policyLabels()))")
         model.policy = ThermalPolicy(settings: ThermalSettings(startCelsius: 80, recoveryCelsius: 70, minimumHoldSeconds: 600))
         controller.menuWillOpen(menu)
         expect(policyLabels()[3] == "Minimum hold: 10 minutes; up to 10 minutes on rebound",
                "A 10-minute base hold must not be described by a shorter rebound cap (got \(policyLabels()[3]))")
+        model.policy = ThermalPolicy(settings: ThermalSettings(startCelsius: 56, recoveryCelsius: 50, minimumHoldSeconds: 60))
+        model.enabled = true
+        model.ownsLowPower = false
+        model.settings = PowerSettings(battery: false, charger: false)
+        controller.menuWillOpen(menu)
+        expect(menu.item(withTitle: "Cooling: Watching temperatures") != nil, "Enabled cooling is explicitly labelled")
+        expect(policyLabels()[0] == "Enable: above 56°C for 6 seconds", "The configured start remains independent of the safeguard")
+        expect(policyLabels()[3] == "Minimum hold: 1 minute; up to 10 minutes on rebound", "One minute uses the singular")
         controller.menuDidClose(menu)
 
         print(failures == 0 ? "Passed \(checks) native menu checks. No power settings changed." : "\(failures) native menu checks failed.")
