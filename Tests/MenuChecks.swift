@@ -140,10 +140,12 @@ struct MenuChecks {
             expect(image != nil, "\(title) has no image, so its title falls out of line")
             expect(image?.isTemplate == true, "\(title) must use native template rendering")
         }
-        // AppKit puts its own glyph on a terminate: item as soon as it joins a
-        // menu, which is what pushed this section's titles out of line.
-        expect(menu.item(withTitle: "Stop cooling & quit")?.image != nil,
-               "AppKit is expected to supply the quit glyph itself")
+        // AppKit's automatic Quit glyph varies by OS and rendering context.
+        // Test our action contract, not the system's optional decoration.
+        let quitItem = menu.item(withTitle: "Stop cooling & quit")
+        expect(quitItem?.action == #selector(NSApplication.terminate(_:))
+               && quitItem?.target === NSApplication.shared && quitItem?.keyEquivalent == "q",
+               "Quit keeps the application termination flow and standard shortcut")
         expect(menu.item(withTitle: "Show menu-bar icon")?.image != nil
                && menu.item(withTitle: "Show menu-bar icon")?.state == .on,
                "the image and the checkmark stay separate columns")
