@@ -37,7 +37,7 @@ struct MenuChecks {
 
     /// Window-only capture of the status-item icon in each of its states, drawn
     /// by real `NSImageView`s from the very images the status item is given, so
-    /// the template rendering and the Low Power orange can be inspected as AppKit
+    /// the template rendering and the Low Power yellow can be inspected as AppKit
     /// draws them. Nothing else on screen is recorded.
     @MainActor static func captureIcons(to file: String) {
         let states: [(String, NSImage)] = [
@@ -204,7 +204,12 @@ struct MenuChecks {
                "Opening Settings is a UI action, not a thermal or power change")
         expect(pausedIcon.isTemplate && enabledIcon.isTemplate, "Normal mode uses native monochrome rendering")
         expect(!coolingIcon.isTemplate && !pausedCoolingIcon.isTemplate,
-               "Low Power Mode preserves the orange image color in either automation state")
+               "Low Power Mode preserves the yellow image color in either automation state")
+        let batteryColor = StatusMenu.lowPowerColor.usingColorSpace(.sRGB)!
+        expect(abs(batteryColor.redComponent - 1) < 0.001
+               && abs(batteryColor.greenComponent - 219.0 / 255) < 0.001
+               && abs(batteryColor.blueComponent - 78.0 / 255) < 0.001,
+               "Low Power color matches the reference battery fill #FFDB4E")
         expect(pausedCoolingIcon.tiffRepresentation != coolingIcon.tiffRepresentation,
                "The pause badge stays visible while Low Power Mode is on")
         expect(pausedCoolingIcon.accessibilityDescription?.contains("paused") == true,

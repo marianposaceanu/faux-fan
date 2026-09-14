@@ -225,7 +225,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     /// with a small pause mark: `snowflake.slash` draws a full-height stroke
     /// across the glyph, which is cramped at status-item size. The badge is a
     /// disc with the stock `pause.fill` symbol punched straight out of it, so
-    /// the bars stay clear in the template state and in the Low Power orange
+    /// the bars stay clear in the template state and in the Low Power yellow
     /// alike. Both symbols shipped in SF Symbols 4, long before this app's
     /// macOS 26 deployment target, so neither needs a fallback glyph.
     static let coolingSymbolName = "snowflake"
@@ -240,13 +240,17 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     /// gap the badge would merge into the snowflake's lower-right arm.
     static let badgeClearance: CGFloat = 1
 
-    /// Low Power Mode keeps the orange fill it has always had, which is the one
+    /// Battery fill sampled from the Tahoe reference screenshot, in sRGB.
+    /// This is a fixed visual match, not a private system battery-color API.
+    static let lowPowerColor = NSColor(srgbRed: 1, green: 219.0 / 255, blue: 78.0 / 255, alpha: 1)
+
+    /// Low Power Mode uses battery yellow, which is the one
     /// state that is not template-rendered; every other state hands the menu
     /// bar's own colour, contrast and highlight treatment back to macOS.
     static func icon(enabled: Bool, lowPowerActive: Bool = false) -> NSImage {
         var configuration = NSImage.SymbolConfiguration(pointSize: iconPointSize, weight: .regular)
         if lowPowerActive {
-            configuration = configuration.applying(NSImage.SymbolConfiguration(paletteColors: [.systemOrange]))
+            configuration = configuration.applying(NSImage.SymbolConfiguration(paletteColors: [lowPowerColor]))
         }
         let description = enabled
             ? "Faux Fan · automatic cooling enabled" : "Faux Fan · automatic cooling paused"
@@ -275,7 +279,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             NSGraphicsContext.current?.compositingOperation = .clear
             NSBezierPath(ovalIn: badgeRect.insetBy(dx: -badgeClearance, dy: -badgeClearance)).fill()
             NSGraphicsContext.current?.compositingOperation = .sourceOver
-            (lowPowerActive ? NSColor.systemOrange : NSColor.black).setFill()
+            (lowPowerActive ? lowPowerColor : NSColor.black).setFill()
             NSBezierPath(ovalIn: badgeRect).fill()
             if let bars {
                 let barsRect = NSRect(x: badgeRect.midX - bars.size.width / 2,
