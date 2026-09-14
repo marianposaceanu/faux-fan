@@ -54,6 +54,8 @@ Adding a configurable setting is a deliberate decision, not a default. The three
 
 ## Benchmarks
 
+For deliberate CPU-contention tests, use `python3 scripts/cpu-load.py --workers 4 --seconds 30` in a separate terminal. Never launch unbounded `yes` loops. The helper tracks only its own children, terminates and reaps them on exit/interruption, and confirms cleanup. Each worker also expires independently (maximum five minutes) if the supervisor is forcibly killed. Verify the cleanup message before reporting completion; never use broad `pkill yes` cleanup. Keep CPU load out of performance measurements and do not change power settings to run a load test.
+
 Performance claims between releases come from `scripts/measure-core.py`, which compares a trusted local Git revision with your current worktree on one machine:
 
 ```sh
