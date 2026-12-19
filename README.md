@@ -4,6 +4,17 @@ A tiny, dependency-free macOS cooling utility for fanless Apple Silicon MacBook 
 
 The UI uses standard AppKit `NSStatusItem`, `NSMenu`, and `NSMenuItem` components, plus a standard `NSWindow` Settings window built from stock `NSGridView`, `NSTextField`, `NSStepper`, and `NSButton` controls, inheriting Tahoe's native appearance and screen-aware menu positioning. There are no SwiftUI hosting views, custom popovers, charts, or custom window coordinates. Open menus show completed samples without flashing an intermediate busy state, and unchanged menu items are not invalidated. Hidden menus incur no UI-refresh work.
 
+## Install with Homebrew
+
+On a supported Apple silicon MacBook Air running macOS 26 or later, install the current Command Line Tools. Homebrew compiles the app and its core locally.
+
+```sh
+brew install marianposaceanu/tap/faux-fan
+faux-fan
+```
+
+The launcher opens the menu bar app. Installation leaves power settings unchanged. Enable automatic cooling from the snowflake menu if you want it. For the CLI examples, use `core="$(brew --prefix marianposaceanu/tap/faux-fan)/libexec/Faux Fan.app/Contents/MacOS/faux-fan-core"`. Choose **Stop cooling & quit** before upgrading.
+
 ## Architecture
 
 ```diagram
@@ -44,7 +55,7 @@ Box-and-arrow style inspired by [ASCII Diagrams](https://asciidiagrams.github.io
 3. Click the snowflake in the menu bar. Monitoring starts immediately.
 4. Choose **Enable automatic cooling**, review the permission explanation, and authorize once with an administrator account. Subsequent launches remember the automation setting.
 
-For another developer account, select your own signing team in Xcode. CI builds without signing credentials. Downloadable releases, when available, are in the private repository's [Releases](https://github.com/marianposaceanu/faux-fan/releases); check their signing/notarization status before installing.
+For another developer account, select your own signing team in Xcode. CI builds without signing credentials. Downloadable releases, when available, are in the project's [Releases](https://github.com/marianposaceanu/faux-fan/releases); check their signing/notarization status before installing.
 
 Command-line build (does not change your selected Xcode):
 
